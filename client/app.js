@@ -3,6 +3,15 @@ import { soundFX } from "./voxel/sound_fx.js";
 import { createCharacterBuilderController } from "./character_builder.js";
 import { createClassroomController } from "./classroom_ui.js";
 import { createMultiplayerClient } from "./multiplayer_client.js";
+import { generateMathQuizQuestion, checkMathQuizAnswer } from "../src/math_quiz.ts";
+import {
+  getLang,
+  onLangChange,
+  pickLang,
+  renderLangSwitchHtml,
+  setLang,
+  t,
+} from "./i18n.js";
 
 const urlParams = new URLSearchParams(location.search);
 const initialJoinCode = urlParams.get("join") || urlParams.get("room") || "";
@@ -10,9 +19,11 @@ const autoStartParam = urlParams.get("autostart") === "1";
 
 const worldCanvas = document.getElementById("world-canvas");
 const weaveToast = document.getElementById("weave-toast");
+const vocabBanner = document.getElementById("vocab-banner");
 
 // Overlays
 const titleOverlay = document.getElementById("title-overlay");
+const titlePremise = document.getElementById("title-premise");
 const titleLevelGrid = document.getElementById("title-level-grid");
 const startRunBtn = document.getElementById("start-run-btn");
 const startRunLabel = document.getElementById("start-run-label");
@@ -20,20 +31,33 @@ const titleClassBtn = document.getElementById("title-class-btn");
 const titleClassLabel = document.getElementById("title-class-label");
 const titleAvatarBtn = document.getElementById("title-avatar-btn");
 const titleAvatarDot = document.getElementById("title-avatar-dot");
+const titleAvatarLabel = document.getElementById("title-avatar-label");
+const titleLangSwitch = document.getElementById("title-lang-switch");
+const titleControlsHint = document.getElementById("title-controls-hint");
 
 // Playing HUD
 const gameHud = document.getElementById("game-hud");
 const hudLevelLabel = document.getElementById("hud-level-label");
+const hudGatesTitle = document.getElementById("hud-gates-title");
 const hudGatePips = document.getElementById("hud-gate-pips");
+const hudComboPill = document.getElementById("hud-combo-pill");
 const hudClassBadge = document.getElementById("hud-class-badge");
+const hudCenter = document.getElementById("hud-center");
+const trackBar = document.querySelector(".track-bar");
 const trackFill = document.getElementById("track-fill");
-const trackMarkers = document.querySelectorAll(".track-marker");
+const trackCrownMark = document.getElementById("track-crown-mark");
+let trackMarkers = document.querySelectorAll(".track-marker");
+const staminaPill = document.getElementById("stamina-pill");
+const staminaFill = document.getElementById("stamina-fill");
+const hudStaminaPct = document.getElementById("hud-stamina-pct");
+const hudMathBtn = document.getElementById("hud-math-btn");
 const hudTimer = document.getElementById("hud-timer");
 const hudStars = document.getElementById("hud-stars");
 const onlinePill = document.getElementById("online-pill");
 const onlineCountEl = document.getElementById("online-count");
 const hudSlapBtn = document.getElementById("hud-slap-btn");
 const autoRunBtn = document.getElementById("autorun-btn");
+const autorunText = document.getElementById("autorun-text");
 const muteBtn = document.getElementById("mute-btn");
 const muteIconOn = document.getElementById("mute-icon-on");
 const muteIconOff = document.getElementById("mute-icon-off");
@@ -47,16 +71,22 @@ const walkJoyUp = document.getElementById("walk-joy-up");
 const walkJoyDown = document.getElementById("walk-joy-down");
 const walkJoyLeft = document.getElementById("walk-joy-left");
 const walkJoyRight = document.getElementById("walk-joy-right");
+const mobileMathBtn = document.getElementById("mobile-math-btn");
+const mobileSprintBtn = document.getElementById("mobile-sprint-btn");
 const mobileSlapBtn = document.getElementById("mobile-slap-btn");
 const mobileJumpBtn = document.getElementById("mobile-jump-btn");
 
-// Question Gate Modal
+// Question Gate & Math Refill Modals
 const questionOverlay = document.getElementById("question-overlay");
 const questionCard = document.getElementById("question-card");
+const mathOverlay = document.getElementById("math-overlay");
+const mathCard = document.getElementById("math-card");
 
 // Pause & Results Overlays
 const pauseOverlay = document.getElementById("pause-overlay");
+const pauseEyebrow = document.getElementById("pause-eyebrow");
 const pauseLevelTitle = document.getElementById("pause-level-title");
+const pauseLangSwitch = document.getElementById("pause-lang-switch");
 const resumeBtn = document.getElementById("resume-btn");
 const pauseRestartBtn = document.getElementById("pause-restart-btn");
 const pauseAvatarBtn = document.getElementById("pause-avatar-btn");
@@ -114,16 +144,62 @@ function showToast(text, durationMs = 3200) {
 }
 
 // App State
-let uiState = "title"; // "title" | "playing" | "question" | "paused" | "gameover"
+let uiState = "title"; // "title" | "playing" | "question" | "math" | "paused" | "gameover"
 let selectedLevel = 1;
 let stations = [];
 let answersByTask = {};
-let gateCorrectness = [null, null, null, null];
-let activeQuestion = null; // { gateIndex, station, task, checked, showHint, selectedTileIndices }
+let gateCorrectness = new Array(10).fill(null);
+let activeQuestion = null; // { gateIndex, station, task, checked, showHint, selectedTileIndices, isMasteryTrial }
+let activeMathQuestion = null; // { question, chosen, correct, timedOut }
+let activeMathMode = "stamina"; // "stamina" | "tnt"
+let activeTntCrate = null;
+let tntDeadlineMs = 0;
+let tntRemainingSec = 10;
+let tntTimerId = null;
+let lastTntBeepSec = 11;
+let mathResumeTimer = null;
+let vocabBannerTimer = null;
+let comboStreak = 0;
+let maxComboStreak = 0;
+let unmasteredGateIndices = [];
+let mistakeHistory = [];
+let pendingFinishSummary = null;
+let lastResultsSummary = null;
+let latestSessionInfo = { joined: false, hosting: false, student: null, room: null };
+let pendingEnterRunAfterAvatar = false;
 let sawTouchInput = false;
 let joyPointerId = null;
 
+function clearTntTimer() {
+  if (tntTimerId) {
+    clearInterval(tntTimerId);
+    tntTimerId = null;
+  }
+}
+
+function showVocabBanner(orb) {
+  if (!orb || !vocabBanner) return;
+  const meaningSuffix = getLang() === "en" && orb.meaningEn ? ` (${orb.meaningEn})` : "";
+  vocabBanner.innerHTML = `
+    <div class="vocab-banner-eyebrow">${escapeHtml(t("vocabBannerEyebrow"))}</div>
+    <div class="vocab-banner-term">${escapeHtml(orb.termDe)}${escapeHtml(meaningSuffix)}</div>
+    <div class="vocab-banner-tip">${escapeHtml(pickLang(orb.tipDe, orb.tipEn))}</div>
+  `;
+  vocabBanner.hidden = false;
+  if (vocabBannerTimer) clearTimeout(vocabBannerTimer);
+  vocabBannerTimer = setTimeout(() => {
+    vocabBanner.hidden = true;
+  }, 4400);
+}
+
 function setUiState(nextState) {
+  if (nextState !== "math") {
+    clearTntTimer();
+    if (mathResumeTimer) {
+      clearTimeout(mathResumeTimer);
+      mathResumeTimer = null;
+    }
+  }
   uiState = nextState;
   document.body.dataset.state = nextState;
   engine?.setGameState(nextState);
@@ -131,8 +207,12 @@ function setUiState(nextState) {
   titleOverlay.hidden = nextState !== "title";
   gameHud.hidden = nextState === "title";
   questionOverlay.hidden = nextState !== "question";
+  if (mathOverlay) mathOverlay.hidden = nextState !== "math";
   pauseOverlay.hidden = nextState !== "paused";
   resultsOverlay.hidden = nextState !== "gameover";
+  if (nextState !== "playing" && vocabBanner) {
+    vocabBanner.hidden = true;
+  }
 
   syncMobileControlsVisibility();
 }
@@ -165,42 +245,106 @@ function syncAutoRunUi(enabled) {
 }
 
 function syncSlapUi(slapEnabled, cooldownFrac = 0) {
-  const enabled = Boolean(slapEnabled);
-  const cooling = enabled && cooldownFrac > 0.01;
+  const pvpOn = Boolean(slapEnabled);
+  const cooling = cooldownFrac > 0.01;
   if (hudSlapBtn) {
-    hudSlapBtn.disabled = !enabled;
-    hudSlapBtn.classList.toggle("is-disabled", !enabled);
+    hudSlapBtn.disabled = false;
+    hudSlapBtn.classList.toggle("is-pvp-off", !pvpOn);
     hudSlapBtn.classList.toggle("is-cooldown", cooling);
-    hudSlapBtn.title = enabled ? "Slap nearby runner (F)" : "Player Slap turned off by host";
+    hudSlapBtn.title = pvpOn ? t("slapHudTitleOn") : t("slapHudTitleOff");
     const lbl = hudSlapBtn.querySelector(".hud-btn-text");
-    if (lbl) lbl.textContent = enabled ? "Slap [F]" : "Slap Off";
+    if (lbl) lbl.textContent = pvpOn ? t("slapHudBtn") : t("slapBotBtn");
   }
   if (mobileSlapBtn) {
-    mobileSlapBtn.hidden = !enabled;
+    mobileSlapBtn.hidden = false;
     mobileSlapBtn.classList.toggle("is-cooldown", cooling);
+    mobileSlapBtn.textContent = t("mobileSlapLabel");
+  }
+}
+
+function syncComboPill() {
+  if (!hudComboPill) return;
+  if (comboStreak >= 2) {
+    const mult = Math.min(4, 1 + Math.floor(comboStreak / 2));
+    hudComboPill.textContent = t("comboStreakBadge", { streak: comboStreak, mult });
+    hudComboPill.hidden = false;
+  } else {
+    hudComboPill.hidden = true;
+  }
+}
+
+function syncStaminaUi(staminaVal = 100, overcharge = false, sprinting = false) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(staminaVal) || 0)));
+  if (staminaFill) {
+    staminaFill.style.width = `${pct}%`;
+    staminaFill.classList.toggle("is-low", pct <= 25 && !overcharge);
+    staminaFill.classList.toggle("is-overcharge", Boolean(overcharge));
+  }
+  if (hudStaminaPct) {
+    hudStaminaPct.textContent = overcharge ? t("boostBadge") : `${pct}%`;
+    hudStaminaPct.classList.toggle("is-overcharge", Boolean(overcharge));
+  }
+  hudMathBtn?.classList.toggle("is-low", pct <= 35 && !overcharge);
+  mobileMathBtn?.classList.toggle("is-low", pct <= 35 && !overcharge);
+  mobileSprintBtn?.classList.toggle("is-active", Boolean(sprinting));
+}
+
+function buildGateHudElements(course) {
+  const gates = course?.gates || [];
+  const count = gates.length || 10;
+
+  if (hudGatePips) {
+    hudGatePips.innerHTML = Array.from({ length: count }, (_, idx) => {
+      return `<span class="gate-pip">${idx + 1}</span>`;
+    }).join("");
+  }
+
+  if (trackBar) {
+    trackBar.querySelectorAll(".track-marker").forEach((el) => el.remove());
+    const crownEl = trackBar.querySelector(".track-crown-mark");
+    gates.forEach((g, idx) => {
+      const marker = document.createElement("span");
+      marker.className = "track-marker";
+      marker.style.left = `${Math.round((g.progressPct || 0) * 100)}%`;
+      marker.title = t("gateTitle", { n: idx + 1 });
+      if (crownEl) trackBar.insertBefore(marker, crownEl);
+      else trackBar.appendChild(marker);
+    });
+    trackMarkers = trackBar.querySelectorAll(".track-marker");
   }
 }
 
 function syncTrackMarkers(gateMarkers) {
   if (!Array.isArray(gateMarkers) || !gateMarkers.length) return;
-  trackMarkers.forEach((m, idx) => {
-    const pct = gateMarkers[idx];
-    if (typeof pct === "number" && Number.isFinite(pct)) {
-      m.style.left = `${Math.round(pct * 100)}%`;
-    }
-  });
+  if (trackMarkers.length !== gateMarkers.length && trackBar) {
+    const crownEl = trackBar.querySelector(".track-crown-mark");
+    trackBar.querySelectorAll(".track-marker").forEach((el) => el.remove());
+    gateMarkers.forEach((pct, idx) => {
+      const marker = document.createElement("span");
+      marker.className = "track-marker";
+      marker.style.left = `${Math.round((pct || 0) * 100)}%`;
+      marker.title = t("gateTitle", { n: idx + 1 });
+      if (crownEl) trackBar.insertBefore(marker, crownEl);
+      else trackBar.appendChild(marker);
+    });
+    trackMarkers = trackBar.querySelectorAll(".track-marker");
+  } else {
+    trackMarkers.forEach((m, idx) => {
+      const pct = gateMarkers[idx];
+      if (typeof pct === "number" && Number.isFinite(pct)) {
+        m.style.left = `${Math.round(pct * 100)}%`;
+      }
+    });
+  }
 }
 
 function performLocalSlap() {
   if (uiState !== "playing") return;
   const res = engine.triggerLocalSlap();
-  if (!res?.ok) {
-    if (res?.reason === "disabled") {
-      showToast("Slap is turned off by the host.", 1800);
-    }
-    return;
+  if (!res?.ok) return;
+  if (res.payload) {
+    mpClient?.sendSlap?.(res.payload);
   }
-  mpClient?.sendSlap?.(res.payload);
 }
 
 function syncAvatarSwatchDot(app) {
@@ -218,8 +362,30 @@ function syncGatePips() {
     else if (state === false) pip.classList.add("is-wrong");
   });
   trackMarkers.forEach((m, idx) => {
-    m.classList.toggle("is-open", gateCorrectness[idx] !== null);
+    m.classList.toggle("is-open", gateCorrectness[idx] !== null && gateCorrectness[idx] !== undefined);
   });
+}
+
+function syncTitleHeader() {
+  const { joined, hosting, student, room } = latestSessionInfo;
+  if (titleClassLabel) {
+    titleClassLabel.textContent = joined && room && student
+      ? t("classPrefix", { code: room.code, name: student.name })
+      : hosting && room
+        ? t("rosterPrefix", { code: room.code })
+        : t("joinHostClass");
+  }
+  if (hudClassBadge) {
+    if (joined && room && student) {
+      hudClassBadge.textContent = `${room.code} · ${student.name}`;
+      hudClassBadge.hidden = false;
+    } else if (hosting && room) {
+      hudClassBadge.textContent = `${t("clTeacherName")} ${room.code}`;
+      hudClassBadge.hidden = false;
+    } else {
+      hudClassBadge.hidden = true;
+    }
+  }
 }
 
 function renderTitleLevelGrid() {
@@ -239,10 +405,10 @@ function renderTitleLevelGrid() {
       const isSelected = st.level === selectedLevel;
       const stars = Number(prog.stationStars?.[st.id] || 0);
       const starsText = locked
-        ? "Locked"
+        ? t("levelLocked")
         : stars > 0
           ? "★".repeat(stars) + "☆".repeat(Math.max(0, 3 - stars))
-          : "Ready";
+          : t("levelReady");
       return `
         <button
           type="button"
@@ -251,11 +417,11 @@ function renderTitleLevelGrid() {
           ${locked ? "disabled" : ""}
         >
           <div class="level-tile-top">
-            <span>Level ${st.level}</span>
-            <span class="level-tile-stars">${starsText}</span>
+            <span>${escapeHtml(t("levelWord", { level: st.level }))}</span>
+            <span class="level-tile-stars">${escapeHtml(starsText)}</span>
           </div>
           <div class="level-tile-title">${escapeHtml(st.title)}</div>
-          <div class="level-tile-topic">${escapeHtml(st.topicDe)}</div>
+          <div class="level-tile-topic">${escapeHtml(pickLang(st.topicDe, st.topicEn))}</div>
         </button>
       `;
     })
@@ -263,34 +429,114 @@ function renderTitleLevelGrid() {
 
   const activeSt = stations.find((s) => s.level === selectedLevel) || stations[0];
   if (startRunLabel && activeSt) {
-    startRunLabel.textContent = `Start Level ${activeSt.level}: ${activeSt.title}`;
+    startRunLabel.textContent = t("startLevelBtn", {
+      level: activeSt.level,
+      title: activeSt.title,
+    });
   }
 }
 
+function applyStaticTranslations() {
+  document.documentElement.lang = getLang();
+  document.title = t("pageTitle");
+  const descMeta = document.querySelector('meta[name="description"]');
+  if (descMeta) descMeta.setAttribute("content", t("pageDesc"));
+
+  if (titlePremise) titlePremise.textContent = t("titlePremise");
+  if (titleAvatarLabel) titleAvatarLabel.textContent = t("runnerBtn");
+  if (titleControlsHint) titleControlsHint.textContent = t("controlsHint");
+  if (titleLangSwitch) titleLangSwitch.innerHTML = renderLangSwitchHtml("title-lang");
+  if (pauseLangSwitch) pauseLangSwitch.innerHTML = renderLangSwitchHtml("pause-lang");
+
+  if (hudGatesTitle) hudGatesTitle.textContent = t("gatesHudTitle");
+  if (hudCenter) hudCenter.setAttribute("aria-label", t("trackAria"));
+  if (trackCrownMark) trackCrownMark.title = t("finishCrownTitle");
+  if (staminaPill) staminaPill.title = t("staminaTitle");
+  if (hudMathBtn) {
+    hudMathBtn.textContent = t("mathHudBtn");
+    hudMathBtn.title = t("mathHudTitle");
+  }
+  if (autoRunBtn) autoRunBtn.title = t("autoHudTitle");
+  if (autorunText) autorunText.textContent = t("autoHudBtn");
+  if (muteBtn) muteBtn.title = t("muteTitle");
+  if (hudPauseBtn) hudPauseBtn.title = t("pauseTitle");
+
+  if (mobileMathBtn) mobileMathBtn.setAttribute("aria-label", t("mobileMathAria"));
+  if (mobileSprintBtn) mobileSprintBtn.textContent = t("mobileSprintLabel");
+  if (mobileSlapBtn) mobileSlapBtn.textContent = t("mobileSlapLabel");
+  if (mobileJumpBtn) mobileJumpBtn.textContent = t("mobileJumpLabel");
+
+  if (pauseEyebrow) pauseEyebrow.textContent = t("pausedEyebrow");
+  if (resumeBtn) resumeBtn.textContent = t("resumeRunBtn");
+  if (pauseRestartBtn) pauseRestartBtn.textContent = t("restartCourseBtn");
+  if (pauseAvatarBtn) pauseAvatarBtn.textContent = t("customizeRunnerBtn");
+  if (pauseClassBtn) pauseClassBtn.textContent = t("classroomRosterBtn");
+  if (pauseTitleBtn) pauseTitleBtn.textContent = t("levelSelectBtn");
+
+  const course = engine?.getCurrentCourse?.();
+  if (course) {
+    if (hudLevelLabel) {
+      hudLevelLabel.textContent = `${t("lvlShort", { level: course.level })} · ${course.title}`;
+    }
+    if (pauseLevelTitle) {
+      pauseLevelTitle.textContent = `${t("levelWord", { level: course.level })} · ${course.title}`;
+    }
+  }
+  trackMarkers.forEach((m, idx) => {
+    m.title = t("gateTitle", { n: idx + 1 });
+  });
+
+  syncTitleHeader();
+  syncComboPill();
+  syncSlapUi(engine?.isSlapEnabled?.() ?? true, 0);
+  renderTitleLevelGrid();
+  engine?.refreshLocalizedTextures?.();
+
+  if (uiState === "question" && activeQuestion) renderQuestionCard();
+  else if (uiState === "math" && activeMathQuestion) renderMathCard();
+  else if (uiState === "gameover" && lastResultsSummary) renderResultsOverlay();
+}
+
 function startCourseRun(levelNum = selectedLevel) {
+  clearTntTimer();
   selectedLevel = Math.max(1, Math.min(stations.length || 6, levelNum));
   answersByTask = {};
-  gateCorrectness = [null, null, null, null];
   activeQuestion = null;
-  syncGatePips();
+  activeMathQuestion = null;
+  activeMathMode = "stamina";
+  activeTntCrate = null;
+  comboStreak = 0;
+  maxComboStreak = 0;
+  unmasteredGateIndices = [];
+  mistakeHistory = [];
+  pendingFinishSummary = null;
+  lastResultsSummary = null;
+  if (vocabBanner) vocabBanner.hidden = true;
 
   engine.loadLevel(selectedLevel);
+  engine.setMasteryPendingCount(0);
   const course = engine.getCurrentCourse();
+  const totalGates = course?.gates?.length || 10;
+  gateCorrectness = new Array(totalGates).fill(null);
+  buildGateHudElements(course);
+  syncGatePips();
+  syncComboPill();
+
   if (hudLevelLabel && course) {
-    hudLevelLabel.textContent = `Lvl ${course.level} · ${course.title}`;
+    hudLevelLabel.textContent = `${t("lvlShort", { level: course.level })} · ${course.title}`;
   }
   if (pauseLevelTitle && course) {
-    pauseLevelTitle.textContent = `Level ${course.level} · ${course.title}`;
+    pauseLevelTitle.textContent = `${t("levelWord", { level: course.level })} · ${course.title}`;
   }
   setUiState("playing");
   soundFX.ensureCtx();
 }
 
-// ---------------- Question Gate Modal ----------------
+// ---------------- Question Gate & Mastery Trial Modal ----------------
 
 function renderQuestionCard() {
   if (!activeQuestion || !questionCard) return;
-  const { gateIndex, station, task, checked, showHint, selectedTileIndices } = activeQuestion;
+  const { gateIndex, station, task, checked, showHint, selectedTileIndices, isMasteryTrial } = activeQuestion;
 
   const promptHtml = escapeHtml(task.promptDe).replace(
     "___",
@@ -301,7 +547,7 @@ function renderQuestionCard() {
 
   let interactionHtml = "";
   if (task.kind === "choice") {
-    const chosenVal = answersByTask[task.id];
+    const chosenVal = activeQuestion.lastSubmitted ?? answersByTask[task.id];
     const optsHtml = task.options
       .map((opt, idx) => {
         let stateCls = "";
@@ -340,7 +586,7 @@ function renderQuestionCard() {
             `,
           )
           .join("")
-      : `<span class="gr-tray-placeholder">Tap word tiles below in German word order…</span>`;
+      : `<span class="gr-tray-placeholder">${escapeHtml(t("wordOrderPlaceholder"))}</span>`;
 
     const bankHtml = task.tiles
       .map((word, idx) => {
@@ -367,10 +613,10 @@ function renderQuestionCard() {
         <div class="gr-word-actions">
           <button type="button" class="cl-btn cl-btn-secondary" data-q-clear ${
             selectedWords.length ? "" : "disabled"
-          }>Clear</button>
+          }>${escapeHtml(t("clearBtn"))}</button>
           <button type="button" class="cl-btn cl-btn-primary" data-q-check-tiles ${
             selectedWords.length === task.tiles.length ? "" : "disabled"
-          }>Check Sentence</button>
+          }>${escapeHtml(t("checkSentenceBtn"))}</button>
         </div>
       `
           : ""
@@ -378,26 +624,74 @@ function renderQuestionCard() {
     `;
   }
 
-  const feedbackHtml = checked
-    ? `
-      <div class="gr-feedback ${checked.correct ? "is-pass" : "is-fail"}">
-        <div class="gr-feedback-head">
-          ${checked.correct ? "Richtig! Gate Unlocked!" : `Lösung: ${escapeHtml(checked.correctAnswerDisplay)}`}
+  let feedbackHtml = "";
+  if (checked) {
+    const explanationText = pickLang(checked.explanationDe || checked.explanation, checked.explanation);
+    if (isMasteryTrial) {
+      if (checked.correct) {
+        const remAfter = unmasteredGateIndices.length;
+        const btnText = remAfter > 0 ? t("masteryNextBtn") : t("masteryUnlockFinish");
+        feedbackHtml = `
+          <div class="gr-feedback is-pass">
+            <div class="gr-feedback-head">${escapeHtml(t("correctMasteryHead"))}</div>
+            <div class="gr-feedback-body">${escapeHtml(explanationText)}</div>
+          </div>
+          <button type="button" class="cl-btn cl-btn-primary cl-btn-lg" data-q-smash>
+            ${escapeHtml(btnText)}
+          </button>
+        `;
+      } else {
+        feedbackHtml = `
+          <div class="gr-feedback is-fail">
+            <div class="gr-feedback-head">${escapeHtml(t("masteryWrongRetry"))}</div>
+            <div class="gr-feedback-body">${escapeHtml(explanationText)}</div>
+          </div>
+          <button type="button" class="cl-btn cl-btn-primary cl-btn-lg" data-q-mastery-retry>
+            ${escapeHtml(t("tryAgainBtn"))}
+          </button>
+        `;
+      }
+    } else {
+      const headText = checked.correct
+        ? t("correctGateHead", { streak: Math.max(1, comboStreak) })
+        : t("solutionPrefix", { answer: checked.correctAnswerDisplay });
+      const extraWrongNote = !checked.correct
+        ? `<div class="gr-feedback-body"><strong>${escapeHtml(t("wrongGateQueuedNote"))}</strong></div>`
+        : "";
+      feedbackHtml = `
+        <div class="gr-feedback ${checked.correct ? "is-pass" : "is-fail"}">
+          <div class="gr-feedback-head">${escapeHtml(headText)}</div>
+          <div class="gr-feedback-body">${escapeHtml(explanationText)}</div>
+          ${extraWrongNote}
         </div>
-        <div class="gr-feedback-body">${escapeHtml(checked.explanation)}</div>
-      </div>
-      <button type="button" class="cl-btn cl-btn-primary cl-btn-lg" data-q-smash>
-        Smash Gate &amp; Keep Running! (Enter)
-      </button>
-    `
-    : "";
+        <button type="button" class="cl-btn cl-btn-primary cl-btn-lg" data-q-smash>
+          ${escapeHtml(t("smashKeepRunning"))}
+        </button>
+      `;
+    }
+  }
+
+  const totalGates = gateCorrectness.length || 10;
+  const tagText = isMasteryTrial
+    ? t("masteryTrialTag", {
+        idx: 1,
+        total: Math.max(1, unmasteredGateIndices.length + (checked?.correct ? 1 : 0)),
+      })
+    : t("questionGateTag", {
+        idx: gateIndex + 1,
+        total: totalGates,
+        level: station.level,
+      });
+
+  const hintText = pickLang(task.promptHintDe || task.promptHint, task.promptHint);
 
   questionCard.innerHTML = `
     <div class="gr-header">
       <div>
-        <div class="gr-level-tag">Question Gate ${gateIndex + 1} / 4 &middot; Level ${station.level}</div>
+        <div class="gr-level-tag ${isMasteryTrial ? "mastery-tag" : ""}">${escapeHtml(tagText)}</div>
         <h2 class="gr-title">${escapeHtml(station.title)}</h2>
-        <p class="gr-topic">${escapeHtml(station.topicDe)}</p>
+        <p class="gr-topic">${escapeHtml(pickLang(station.topicDe, station.topicEn))}</p>
+        ${isMasteryTrial ? `<p class="mastery-note">${escapeHtml(t("masteryTrialNote"))}</p>` : ""}
       </div>
     </div>
 
@@ -405,9 +699,9 @@ function renderQuestionCard() {
       <div class="gr-prompt-de">${promptHtml}</div>
       <div class="gr-hint-row">
         <button type="button" class="cl-link-btn" data-q-hint>
-          ${showHint ? "Hide Tip" : "Grammar Tip"}
+          ${escapeHtml(showHint ? t("grammarTipHide") : t("grammarTipShow"))}
         </button>
-        ${showHint ? `<span class="gr-hint-text">${escapeHtml(task.promptHint)}</span>` : ""}
+        ${showHint ? `<span class="gr-hint-text">${escapeHtml(hintText)}</span>` : ""}
       </div>
     </div>
 
@@ -418,7 +712,7 @@ function renderQuestionCard() {
 
 function openQuestionGate(gate) {
   const station = stations.find((s) => s.level === selectedLevel);
-  const task = station?.tasks?.[gate.index] || station?.tasks?.find((t) => t.id === gate.taskId);
+  const task = station?.tasks?.[gate.index] || station?.tasks?.find((tItem) => tItem.id === gate.taskId);
   if (!station || !task) {
     engine.unlockGate(gate.index);
     return;
@@ -428,8 +722,51 @@ function openQuestionGate(gate) {
     station,
     task,
     checked: null,
+    lastSubmitted: null,
     showHint: false,
     selectedTileIndices: [],
+    isMasteryTrial: false,
+  };
+  renderQuestionCard();
+  setUiState("question");
+}
+
+function openNextMasteryTrialQuestion() {
+  if (!unmasteredGateIndices.length) {
+    activeQuestion = null;
+    if (pendingFinishSummary) {
+      const s = pendingFinishSummary;
+      pendingFinishSummary = null;
+      void handleFinishComplete(s);
+    } else {
+      setUiState("playing");
+    }
+    return;
+  }
+  const nextGateIdx = unmasteredGateIndices[0];
+  const course = engine.getCurrentCourse();
+  const gate = course?.gates?.[nextGateIdx];
+  const station = stations.find((s) => s.level === selectedLevel);
+  const task =
+    station?.tasks?.[nextGateIdx] ||
+    (gate ? station?.tasks?.find((tItem) => tItem.id === gate.taskId) : null);
+
+  if (!station || !task) {
+    unmasteredGateIndices.shift();
+    engine.setMasteryPendingCount(unmasteredGateIndices.length);
+    openNextMasteryTrialQuestion();
+    return;
+  }
+
+  activeQuestion = {
+    gateIndex: nextGateIdx,
+    station,
+    task,
+    checked: null,
+    lastSubmitted: null,
+    showHint: false,
+    selectedTileIndices: [],
+    isMasteryTrial: true,
   };
   renderQuestionCard();
   setUiState("question");
@@ -437,39 +774,469 @@ function openQuestionGate(gate) {
 
 async function submitGateAnswer(answerVal) {
   if (!activeQuestion || activeQuestion.checked) return;
-  const { gateIndex, station, task } = activeQuestion;
-  answersByTask[task.id] = answerVal;
+  const { gateIndex, station, task, isMasteryTrial } = activeQuestion;
+  activeQuestion.lastSubmitted = answerVal;
 
   const res = await classroomCtrl.checkSingleTask(station.id, task.id, answerVal);
   if (!res?.ok) return;
 
   activeQuestion.checked = res;
+
+  if (isMasteryTrial) {
+    if (res.correct) {
+      answersByTask[task.id] = answerVal;
+      gateCorrectness[gateIndex] = true;
+      unmasteredGateIndices = unmasteredGateIndices.filter((idx) => idx !== gateIndex);
+      engine.setMasteryPendingCount(unmasteredGateIndices.length);
+      soundFX.playCorrect();
+    } else {
+      soundFX.playWrong();
+    }
+    syncGatePips();
+    renderQuestionCard();
+    return;
+  }
+
+  answersByTask[task.id] = answerVal;
   gateCorrectness[gateIndex] = Boolean(res.correct);
+
+  if (res.correct) {
+    comboStreak += 1;
+    maxComboStreak = Math.max(maxComboStreak, comboStreak);
+    if (comboStreak >= 2) {
+      engine.triggerComboSurge(2.5);
+      showToast(t("toastComboBoost", { streak: comboStreak }), 1900);
+    }
+    soundFX.playCorrect();
+  } else {
+    comboStreak = 0;
+    if (!unmasteredGateIndices.includes(gateIndex)) {
+      unmasteredGateIndices.push(gateIndex);
+    }
+    engine.setMasteryPendingCount(unmasteredGateIndices.length);
+    const chosenDisplay = Array.isArray(answerVal) ? answerVal.join(" ") : String(answerVal ?? "");
+    mistakeHistory.push({
+      gateIndex,
+      taskId: task.id,
+      promptDe: task.promptDe,
+      chosenDisplay,
+      correctDisplay: res.correctAnswerDisplay || "",
+      explanationDe: res.explanationDe || res.explanation || "",
+      explanationEn: res.explanation || res.explanationDe || "",
+    });
+    showToast(t("toastWrongGateMark"), 2400);
+    soundFX.playWrong();
+  }
+
   syncGatePips();
-
-  if (res.correct) soundFX.playCorrect();
-  else soundFX.playWrong();
-
+  syncComboPill();
   renderQuestionCard();
 }
 
 function smashActiveGateAndResume() {
   if (!activeQuestion || !activeQuestion.checked) return;
+  if (activeQuestion.isMasteryTrial) {
+    if (!activeQuestion.checked.correct) {
+      activeQuestion.checked = null;
+      activeQuestion.lastSubmitted = null;
+      activeQuestion.selectedTileIndices = [];
+      renderQuestionCard();
+      return;
+    }
+    openNextMasteryTrialQuestion();
+    return;
+  }
   const gateIdx = activeQuestion.gateIndex;
   activeQuestion = null;
   engine.unlockGate(gateIdx);
   setUiState("playing");
 }
 
-// ---------------- Results Overlay ----------------
+// ---------------- Math Stamina Refill & 10s TNT Defusal Modal ----------------
 
-async function handleReachFinishCrown(runSummary) {
+function updateTntTimerDom() {
+  if (activeMathMode !== "tnt" || !mathCard) return;
+  const totalSec = Math.max(5, Number(activeTntCrate?.countdownSec) || 10);
+  const pct = Math.max(0, Math.min(100, (tntRemainingSec / totalSec) * 100));
+  const txtEl = mathCard.querySelector("#tnt-timer-text");
+  const fillEl = mathCard.querySelector("#tnt-timer-fill");
+  const urgent = tntRemainingSec <= 3.5;
+  if (txtEl) {
+    txtEl.textContent = t("tntCountdownLabel", { sec: tntRemainingSec.toFixed(1) });
+    txtEl.classList.toggle("is-urgent", urgent);
+  }
+  if (fillEl) {
+    fillEl.style.width = `${pct.toFixed(1)}%`;
+    fillEl.classList.toggle("is-urgent", urgent);
+  }
+}
+
+function renderMathCard() {
+  if (!activeMathQuestion || !mathCard) return;
+  const { question, chosen, correct, timedOut } = activeMathQuestion;
+  const isTnt = activeMathMode === "tnt";
+  const mathHint = pickLang(question.hintDe || question.hint, question.hint);
+
+  const optsHtml = question.options
+    .map((val, idx) => {
+      let cls = "";
+      if (correct !== null) {
+        if (val === question.correctAnswer) cls = "is-correct";
+        else if (val === chosen && !correct) cls = "is-wrong";
+      }
+      return `
+        <button
+          type="button"
+          class="gr-option-btn ${cls}"
+          data-math-option="${val}"
+          ${correct !== null ? "disabled" : ""}
+        >
+          <span class="gr-option-key">${idx + 1}</span>
+          <span>${val}</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  let feedbackHtml = "";
+  if (isTnt) {
+    if (correct === true) {
+      feedbackHtml = `
+        <div class="gr-feedback is-pass">
+          <div class="gr-feedback-head">${escapeHtml(t("tntDefusedHead", { bonus: 200 }))}</div>
+          <div class="gr-feedback-body">${escapeHtml(question.prompt)} → <strong>${question.correctAnswer}</strong></div>
+        </div>
+        <button type="button" class="cl-btn cl-btn-primary cl-btn-lg" data-math-resume>
+          ${escapeHtml(t("mathResumeBtn"))}
+        </button>
+      `;
+    } else if (correct === false) {
+      feedbackHtml = `
+        <div class="gr-feedback is-fail">
+          <div class="gr-feedback-head">${escapeHtml(timedOut ? t("tntBoomHead") : t("mathFailHead", { hint: mathHint }))}</div>
+          <div class="gr-feedback-body">${escapeHtml(t("tntBoomSub", { answer: question.correctAnswer }))}</div>
+        </div>
+        <button type="button" class="cl-btn cl-btn-primary cl-btn-lg" data-math-resume>
+          ${escapeHtml(t("tntBoomBtn"))}
+        </button>
+      `;
+    }
+  } else {
+    feedbackHtml =
+      correct === true
+        ? `
+          <div class="gr-feedback is-pass">
+            <div class="gr-feedback-head">${escapeHtml(t("mathPassHead"))}</div>
+            <div class="gr-feedback-body">${escapeHtml(question.prompt)} → <strong>${question.correctAnswer}</strong></div>
+          </div>
+          <button type="button" class="cl-btn cl-btn-primary cl-btn-lg" data-math-resume>
+            ${escapeHtml(t("mathResumeBtn"))}
+          </button>
+        `
+        : correct === false
+          ? `
+            <div class="gr-feedback is-fail">
+              <div class="gr-feedback-head">${escapeHtml(t("mathFailHead", { hint: mathHint }))}</div>
+              <div class="gr-feedback-body">${escapeHtml(t("mathAnswerLine", { answer: question.correctAnswer }))}</div>
+            </div>
+            <div class="gr-footer-actions">
+              <button type="button" class="cl-btn cl-btn-primary" data-math-new>${escapeHtml(t("mathTryAnother"))}</button>
+              <button type="button" class="cl-btn cl-btn-secondary" data-math-cancel>${escapeHtml(t("backToRun"))}</button>
+            </div>
+          `
+          : `
+            <div class="gr-footer-actions">
+              <button type="button" class="cl-btn cl-btn-ghost" data-math-cancel>${escapeHtml(t("cancelEsc"))}</button>
+            </div>
+          `;
+  }
+
+  const totalSec = Math.max(5, Number(activeTntCrate?.countdownSec) || 10);
+  const pct = Math.max(0, Math.min(100, (tntRemainingSec / totalSec) * 100));
+  const urgent = tntRemainingSec <= 3.5;
+
+  mathCard.classList.toggle("tnt-card", isTnt);
+  mathCard.innerHTML = `
+    <div class="gr-header">
+      <div>
+        <div class="gr-level-tag ${isTnt ? "is-tnt" : ""}">${escapeHtml(isTnt ? t("tntTag") : t("mathTag"))}</div>
+        <h2 class="gr-title">${escapeHtml(isTnt ? t("tntTitle") : t("mathTitle"))}</h2>
+        <p class="gr-topic">${escapeHtml(isTnt ? t("tntSub") : t("mathSub"))}</p>
+      </div>
+    </div>
+
+    ${
+      isTnt
+        ? `
+      <div class="tnt-timer-wrap">
+        <div class="tnt-timer-bar">
+          <div id="tnt-timer-fill" class="tnt-timer-fill ${urgent ? "is-urgent" : ""}" style="width: ${pct.toFixed(1)}%"></div>
+        </div>
+        <span id="tnt-timer-text" class="tnt-timer-text tabular-nums ${urgent ? "is-urgent" : ""}">${escapeHtml(
+            t("tntCountdownLabel", { sec: tntRemainingSec.toFixed(1) }),
+          )}</span>
+      </div>
+    `
+        : ""
+    }
+
+    <div class="gr-prompt-card math-prompt-card">
+      <div class="math-prompt-text">${escapeHtml(question.prompt)}</div>
+    </div>
+
+    <div class="gr-options-grid math-options-grid">${optsHtml}</div>
+    ${feedbackHtml}
+  `;
+}
+
+function openMathRefillQuiz() {
+  if (uiState !== "playing") return;
+  clearTntTimer();
+  activeMathMode = "stamina";
+  activeTntCrate = null;
+  activeMathQuestion = {
+    question: generateMathQuizQuestion(selectedLevel),
+    chosen: null,
+    correct: null,
+    timedOut: false,
+  };
+  renderMathCard();
+  setUiState("math");
+}
+
+function handleTntTimeout() {
+  if (!activeMathQuestion || activeMathMode !== "tnt") return;
+  clearTntTimer();
+  activeMathQuestion.correct = false;
+  activeMathQuestion.timedOut = true;
+  comboStreak = 0;
+  syncComboPill();
+  if (activeTntCrate) {
+    engine.detonateTntCrate(activeTntCrate.id);
+  }
+  showToast(t("toastTntBoom"), 2800);
+  renderMathCard();
+}
+
+function openTntCrateQuiz(crate) {
+  if (uiState !== "playing" || !crate) return;
+  clearTntTimer();
+  activeMathMode = "tnt";
+  activeTntCrate = crate;
+  const totalSec = Math.max(5, Number(crate.countdownSec) || 10);
+  tntRemainingSec = totalSec;
+  tntDeadlineMs = performance.now() + totalSec * 1000;
+  lastTntBeepSec = Math.ceil(totalSec);
+  activeMathQuestion = {
+    question: generateMathQuizQuestion(selectedLevel),
+    chosen: null,
+    correct: null,
+    timedOut: false,
+  };
+  renderMathCard();
+  setUiState("math");
+
+  tntTimerId = setInterval(() => {
+    if (uiState !== "math" || activeMathMode !== "tnt" || !activeMathQuestion || activeMathQuestion.correct !== null) {
+      clearTntTimer();
+      return;
+    }
+    tntRemainingSec = Math.max(0, (tntDeadlineMs - performance.now()) / 1000);
+    updateTntTimerDom();
+    const nextSecInt = Math.ceil(tntRemainingSec);
+    if (tntRemainingSec > 0 && nextSecInt < lastTntBeepSec) {
+      lastTntBeepSec = nextSecInt;
+      if (nextSecInt <= 5) {
+        soundFX.playTntTick(nextSecInt <= 3);
+      }
+    }
+    if (tntRemainingSec <= 0) {
+      handleTntTimeout();
+    }
+  }, 50);
+}
+
+function submitMathAnswer(val) {
+  if (!activeMathQuestion || activeMathQuestion.correct !== null) return;
+  const num = Number(val);
+  const isRight = checkMathQuizAnswer(activeMathQuestion.question, num);
+  activeMathQuestion.chosen = num;
+  activeMathQuestion.correct = isRight;
+
+  if (activeMathMode === "tnt") {
+    clearTntTimer();
+    if (isRight) {
+      comboStreak += 1;
+      maxComboStreak = Math.max(maxComboStreak, comboStreak);
+      syncComboPill();
+      if (activeTntCrate) {
+        engine.defuseTntCrate(activeTntCrate.id);
+      }
+      if (comboStreak >= 2) {
+        engine.triggerComboSurge(2.5);
+      }
+      showToast(t("toastTntDefused"), 2200);
+      renderMathCard();
+      if (mathResumeTimer) clearTimeout(mathResumeTimer);
+      mathResumeTimer = setTimeout(() => {
+        if (uiState === "math") closeMathAndResume();
+      }, 800);
+    } else {
+      comboStreak = 0;
+      syncComboPill();
+      if (activeTntCrate) {
+        engine.detonateTntCrate(activeTntCrate.id);
+      }
+      showToast(t("toastTntBoom"), 2800);
+      renderMathCard();
+    }
+    return;
+  }
+
+  if (isRight) {
+    soundFX.playStaminaRefill();
+    engine.refillStaminaFromMath(6);
+    renderMathCard();
+    if (mathResumeTimer) clearTimeout(mathResumeTimer);
+    mathResumeTimer = setTimeout(() => {
+      if (uiState === "math") closeMathAndResume();
+    }, 850);
+  } else {
+    soundFX.playWrong();
+    renderMathCard();
+  }
+}
+
+function closeMathAndResume() {
+  clearTntTimer();
+  if (mathResumeTimer) {
+    clearTimeout(mathResumeTimer);
+    mathResumeTimer = null;
+  }
+  activeMathQuestion = null;
+  activeTntCrate = null;
+  activeMathMode = "stamina";
+  if (uiState === "math") {
+    setUiState("playing");
+  }
+}
+
+// ---------------- Results Overlay & Mistake Review ----------------
+
+function renderResultsOverlay() {
+  if (!lastResultsSummary || !resultsCard) return;
+  const {
+    runSummary,
+    passed,
+    stars,
+    correctCount,
+    totalTasks,
+    nextStation,
+    station,
+    tntDefusedCount,
+    vocabCollectedCount,
+  } = lastResultsSummary;
+  const starsStr = stars > 0 ? "★".repeat(stars) + "☆".repeat(3 - stars) : "☆☆☆";
+
+  const reviewHtml = mistakeHistory.length
+    ? `
+      <div class="mistake-review">
+        <div class="mistake-review-title">${escapeHtml(t("mistakeReviewTitle", { count: mistakeHistory.length }))}</div>
+        <div class="mistake-review-list">
+          ${mistakeHistory
+            .map((m) => {
+              const exp = pickLang(m.explanationDe, m.explanationEn);
+              return `
+                <div class="mistake-item">
+                  <div class="mistake-item-prompt">#${m.gateIndex + 1} · ${escapeHtml(m.promptDe)}</div>
+                  <div class="mistake-item-answers">
+                    <span class="mistake-wrong">${escapeHtml(t("yourAnswerLabel"))} ${escapeHtml(m.chosenDisplay)}</span>
+                    <span class="mistake-right">${escapeHtml(t("correctAnswerLabel"))} ${escapeHtml(m.correctDisplay)}</span>
+                  </div>
+                  ${exp ? `<div class="mistake-item-exp">${escapeHtml(exp)}</div>` : ""}
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `
+    : `<div class="mistake-perfect-banner">${escapeHtml(t("mistakeReviewPerfect", { total: totalTasks }))}</div>`;
+
+  resultsCard.innerHTML = `
+    <div class="cl-eyebrow">${escapeHtml(t("levelWord", { level: station.level }))} &middot; ${escapeHtml(station.title)}</div>
+    <div class="gr-stars ${passed ? "" : "is-retry"}">${starsStr}</div>
+    <h2 class="gr-summary-title">
+      ${escapeHtml(
+        passed
+          ? nextStation
+            ? t("courseClearTitle", { next: nextStation.level })
+            : t("allCoursesDoneTitle")
+          : t("scoreLowTitle"),
+      )}
+    </h2>
+    <p class="gr-summary-sub">
+      ${escapeHtml(
+        passed
+          ? t("crossCrownSub", { correct: correctCount, total: totalTasks })
+          : t("scoreLowSub", {
+              correct: correctCount,
+              total: totalTasks,
+              need: station.passingScore,
+              next: station.level + 1,
+            }),
+      )}
+    </p>
+
+    <div class="results-stats-grid">
+      <div class="result-stat-box">
+        <div class="result-stat-val">${formatRunTimer(runSummary.elapsedSec)}</div>
+        <div class="result-stat-label">${escapeHtml(t("clearTimeLabel"))}</div>
+      </div>
+      <div class="result-stat-box">
+        <div class="result-stat-val">${correctCount}/${totalTasks}</div>
+        <div class="result-stat-label">${escapeHtml(t("grammarGatesLabel"))}</div>
+      </div>
+      <div class="result-stat-box">
+        <div class="result-stat-val">&#9733; ${runSummary.starsCollected}/${runSummary.totalStars}</div>
+        <div class="result-stat-label">${escapeHtml(t("courseStarsLabel"))}</div>
+      </div>
+      <div class="result-stat-box">
+        <div class="result-stat-val">${Math.max(0, maxComboStreak)}</div>
+        <div class="result-stat-label">${escapeHtml(t("streakStatLabel"))}</div>
+      </div>
+      <div class="result-stat-box">
+        <div class="result-stat-val">${tntDefusedCount}</div>
+        <div class="result-stat-label">${escapeHtml(t("tntStatLabel"))}</div>
+      </div>
+      <div class="result-stat-box">
+        <div class="result-stat-val">${vocabCollectedCount}</div>
+        <div class="result-stat-label">${escapeHtml(t("vocabStatLabel"))}</div>
+      </div>
+    </div>
+
+    ${reviewHtml}
+
+    <div class="gr-footer-actions">
+      ${
+        passed && nextStation
+          ? `<button type="button" class="start-run-btn" data-start="true" data-res-next="${nextStation.level}">${escapeHtml(t("nextLevelBtn", { level: nextStation.level, title: nextStation.title }))}</button>`
+          : `<button type="button" class="start-run-btn" data-start="true" data-res-retry>${escapeHtml(t("runAgainBtn", { level: station.level }))}</button>`
+      }
+      <button type="button" class="cl-btn cl-btn-secondary cl-btn-lg" data-res-title>
+        ${escapeHtml(t("levelSelectBtn"))}
+      </button>
+    </div>
+  `;
+}
+
+async function handleFinishComplete(runSummary) {
   const station = stations.find((s) => s.level === runSummary.level);
   if (!station) return;
 
   resultsCard.innerHTML = `
-    <div class="cl-eyebrow">Finish Crown Reached!</div>
-    <h2 class="gr-summary-title">Checking Level ${station.level} Results…</h2>
+    <div class="cl-eyebrow">${escapeHtml(t("finishReachedEyebrow"))}</div>
+    <h2 class="gr-summary-title">${escapeHtml(t("checkingResultsTitle", { level: station.level }))}</h2>
   `;
   setUiState("gameover");
 
@@ -477,62 +1244,40 @@ async function handleReachFinishCrown(runSummary) {
   const ev = res?.ok ? res.evaluation : null;
   const passed = ev ? ev.passed : true;
   const stars = ev ? ev.stars : 3;
-  const correctCount = ev ? ev.correctCount : 4;
-  const totalTasks = ev ? ev.totalTasks : 4;
-  const starsStr = stars > 0 ? "★".repeat(stars) + "☆".repeat(3 - stars) : "☆☆☆";
+  const fallbackTotal = gateCorrectness.length || 10;
+  const correctCount = ev ? ev.correctCount : fallbackTotal;
+  const totalTasks = ev ? ev.totalTasks : fallbackTotal;
   const nextStation = stations.find((s) => s.level === station.level + 1) || null;
+  const snap = engine.getSnapshot();
 
   if (passed) soundFX.playVictory();
   else soundFX.playRetry();
 
   renderTitleLevelGrid();
 
-  resultsCard.innerHTML = `
-    <div class="cl-eyebrow">Level ${station.level} &middot; ${escapeHtml(station.title)}</div>
-    <div class="gr-stars ${passed ? "" : "is-retry"}">${starsStr}</div>
-    <h2 class="gr-summary-title">
-      ${
-        passed
-          ? nextStation
-            ? `Course Clear! Level ${nextStation.level} Unlocked`
-            : "All 6 Courses Conquered!"
-          : "Reached Finish — Grammar Score Too Low"
-      }
-    </h2>
-    <p class="gr-summary-sub">
-      ${
-        passed
-          ? `You crossed the Finish Crown and answered ${correctCount}/${totalTasks} grammar gates correctly!`
-          : `You answered ${correctCount}/${totalTasks} gates correctly (need ${station.passingScore} to unlock Level ${station.level + 1}).`
-      }
-    </p>
+  lastResultsSummary = {
+    runSummary,
+    ev,
+    passed,
+    stars,
+    correctCount,
+    totalTasks,
+    nextStation,
+    station,
+    tntDefusedCount: snap.tntDefusedCount || 0,
+    vocabCollectedCount: snap.vocabCollectedCount || 0,
+  };
+  renderResultsOverlay();
+}
 
-    <div class="results-stats-grid">
-      <div class="result-stat-box">
-        <div class="result-stat-val">${formatRunTimer(runSummary.elapsedSec)}</div>
-        <div class="result-stat-label">Clear Time</div>
-      </div>
-      <div class="result-stat-box">
-        <div class="result-stat-val">${correctCount}/${totalTasks}</div>
-        <div class="result-stat-label">Grammar Gates</div>
-      </div>
-      <div class="result-stat-box">
-        <div class="result-stat-val">&#9733; ${runSummary.starsCollected}/${runSummary.totalStars}</div>
-        <div class="result-stat-label">Course Stars</div>
-      </div>
-    </div>
-
-    <div class="gr-footer-actions">
-      ${
-        passed && nextStation
-          ? `<button type="button" class="start-run-btn" data-start="true" data-res-next="${nextStation.level}">Next: Level ${nextStation.level} (${escapeHtml(nextStation.title)})</button>`
-          : `<button type="button" class="start-run-btn" data-start="true" data-res-retry>Run Level ${station.level} Again</button>`
-      }
-      <button type="button" class="cl-btn cl-btn-secondary cl-btn-lg" data-res-title>
-        Level Select
-      </button>
-    </div>
-  `;
+async function handleReachFinishCrown(runSummary) {
+  if (unmasteredGateIndices.length > 0) {
+    pendingFinishSummary = runSummary;
+    showToast(t("toastMasteryStart", { count: unmasteredGateIndices.length }), 2800);
+    openNextMasteryTrialQuestion();
+    return;
+  }
+  await handleFinishComplete(runSummary);
 }
 
 // ---------------- Engine, Classroom & Avatar Initialization ----------------
@@ -540,10 +1285,13 @@ async function handleReachFinishCrown(runSummary) {
 const engine = createRunnerEngine(worldCanvas, {
   onCourseLoaded(course) {
     if (hudLevelLabel && course) {
-      hudLevelLabel.textContent = `Lvl ${course.level} · ${course.title}`;
+      hudLevelLabel.textContent = `${t("lvlShort", { level: course.level })} · ${course.title}`;
+    }
+    if (pauseLevelTitle && course) {
+      pauseLevelTitle.textContent = `${t("levelWord", { level: course.level })} · ${course.title}`;
     }
     if (course?.gates) {
-      syncTrackMarkers(course.gates.map((g) => g.progressPct));
+      buildGateHudElements(course);
     }
   },
   onHudUpdate(info) {
@@ -561,16 +1309,24 @@ const engine = createRunnerEngine(worldCanvas, {
     }
     syncAutoRunUi(Boolean(info.autoRun));
     syncSlapUi(info.slapEnabled !== false, info.slapCooldownFrac || 0);
+    syncStaminaUi(info.stamina, info.staminaOvercharge, info.sprinting);
   },
   onReachQuestionGate(gate) {
     openQuestionGate(gate);
   },
-  onCheckpointRespawn() {
-    showToast("Respawned at last checkpoint!", 2100);
+  onReachTntCrate(crate) {
+    openTntCrateQuiz(crate);
   },
-  onSlapImpact({ hit, victim, targetName, attackerName }) {
-    if (hit) showToast(`Slapped ${targetName}!`, 1900);
-    else if (victim) showToast(`Slapped by ${attackerName}!`, 1900);
+  onCollectVocabOrb(orb) {
+    showVocabBanner(orb);
+  },
+  onCheckpointRespawn() {
+    showToast(t("toastRespawn"), 2100);
+  },
+  onSlapImpact({ hit, victim, hitEnemy, targetName, attackerName }) {
+    if (hitEnemy) showToast(t("toastEnemySmashed"), 1400);
+    else if (hit) showToast(t("toastSlappedTarget", { name: targetName }), 1900);
+    else if (victim) showToast(t("toastSlappedBy", { name: attackerName }), 1900);
   },
   onReachFinish(summary) {
     void handleReachFinishCrown(summary);
@@ -589,8 +1345,26 @@ const characterBuilder = createCharacterBuilderController({
   onSave(app) {
     engine.setLocalAppearance(app);
     syncAvatarSwatchDot(app);
+    if (classroomCtrl.isJoinedPlayer() && app?.name) {
+      classroomCtrl.setStudentNameLocally(app.name);
+    }
     mpClient?.sendProfile?.(app);
+    if (pendingEnterRunAfterAvatar) {
+      pendingEnterRunAfterAvatar = false;
+      const prog = classroomCtrl.getProgressState();
+      const targetLvl = Math.min(stations.length || 6, Math.max(1, prog.unlockedLevel || 1));
+      startCourseRun(targetLvl);
+    }
   },
+});
+
+avatarDialog?.addEventListener("close", () => {
+  if (pendingEnterRunAfterAvatar) {
+    pendingEnterRunAfterAvatar = false;
+    const prog = classroomCtrl.getProgressState();
+    const targetLvl = Math.min(stations.length || 6, Math.max(1, prog.unlockedLevel || 1));
+    startCourseRun(targetLvl);
+  }
 });
 
 const classroomCtrl = createClassroomController({
@@ -614,29 +1388,29 @@ const classroomCtrl = createClassroomController({
   onOpenAvatarBuilder() {
     characterBuilder.open(engine.getLocalAppearance());
   },
+  onStudentFreshJoined({ student }) {
+    pendingEnterRunAfterAvatar = true;
+    const nextApp = {
+      ...engine.getLocalAppearance(),
+      name: student?.name || engine.getLocalAppearance().name,
+      ...(student?.color ? { topColor: student.color } : {}),
+    };
+    engine.setLocalAppearance(nextApp);
+    syncAvatarSwatchDot(nextApp);
+    characterBuilder.open(nextApp);
+  },
   onRoomSettingsChanged({ slapEnabled }) {
     engine.setSlapEnabled(slapEnabled);
     syncSlapUi(slapEnabled, 0);
   },
   onPlayerSessionChanged({ joined, hosting, student, room, reconnectRoom }) {
-    if (titleClassLabel) {
-      titleClassLabel.textContent = joined
-        ? `Class ${room.code} · ${student.name}`
-        : hosting
-          ? `Roster (${room.code})`
-          : "Join / Host Class";
-    }
-    if (hudClassBadge) {
-      if (joined && room && student) {
-        hudClassBadge.textContent = `${room.code} · ${student.name}`;
-        hudClassBadge.hidden = false;
-      } else if (hosting && room) {
-        hudClassBadge.textContent = `Host ${room.code}`;
-        hudClassBadge.hidden = false;
-      } else {
-        hudClassBadge.hidden = true;
-      }
-    }
+    latestSessionInfo = {
+      joined: Boolean(joined),
+      hosting: Boolean(hosting),
+      student: student || null,
+      room: room || null,
+    };
+    syncTitleHeader();
     if (joined && student) {
       const nextApp = {
         ...engine.getLocalAppearance(),
@@ -698,10 +1472,7 @@ const mpClient = createMultiplayerClient({
   onRoomSettings(settingsMsg) {
     classroomCtrl.handleRoomSettingsMessage(settingsMsg);
     if (typeof settingsMsg?.slapEnabled === "boolean") {
-      showToast(
-        settingsMsg.slapEnabled ? "Host turned Player Slap ON!" : "Host turned Player Slap OFF.",
-        2200,
-      );
+      showToast(settingsMsg.slapEnabled ? t("toastSlapOn") : t("toastSlapOff"), 2200);
     }
   },
   onPeerLeave(id, msg) {
@@ -737,6 +1508,13 @@ startRunBtn?.addEventListener("click", () => {
   startCourseRun(selectedLevel);
 });
 
+const handleLangClick = (e) => {
+  const btn = e.target instanceof Element ? e.target.closest("[data-lang-set]") : null;
+  if (btn) setLang(btn.getAttribute("data-lang-set"));
+};
+titleLangSwitch?.addEventListener("click", handleLangClick);
+pauseLangSwitch?.addEventListener("click", handleLangClick);
+
 titleClassBtn?.addEventListener("click", () => {
   classroomCtrl.openClassroomDialog("join");
 });
@@ -748,6 +1526,11 @@ titleAvatarBtn?.addEventListener("click", () => {
 hudSlapBtn?.addEventListener("click", () => {
   performLocalSlap();
   hudSlapBtn.blur();
+});
+
+hudMathBtn?.addEventListener("click", () => {
+  openMathRefillQuiz();
+  hudMathBtn.blur();
 });
 
 autoRunBtn?.addEventListener("click", () => {
@@ -836,8 +1619,39 @@ questionCard?.addEventListener("click", (e) => {
     return;
   }
 
+  if (target.closest("[data-q-mastery-retry]") && activeQuestion) {
+    activeQuestion.checked = null;
+    activeQuestion.lastSubmitted = null;
+    activeQuestion.selectedTileIndices = [];
+    renderQuestionCard();
+    return;
+  }
+
   if (target.closest("[data-q-smash]")) {
     smashActiveGateAndResume();
+  }
+});
+
+mathCard?.addEventListener("click", (e) => {
+  const target = e.target instanceof Element ? e.target : null;
+  if (!target) return;
+
+  const optBtn = target.closest("[data-math-option]");
+  if (optBtn) {
+    submitMathAnswer(optBtn.getAttribute("data-math-option"));
+    return;
+  }
+  if (target.closest("[data-math-resume]") || target.closest("[data-math-cancel]")) {
+    closeMathAndResume();
+    return;
+  }
+  if (target.closest("[data-math-new]")) {
+    activeMathQuestion = {
+      question: generateMathQuizQuestion(selectedLevel),
+      chosen: null,
+      correct: null,
+    };
+    renderMathCard();
   }
 });
 
@@ -863,7 +1677,7 @@ resultsCard?.addEventListener("click", (e) => {
   }
 });
 
-// Keyboard Shortcuts for Title, Gate Answers (1-4 / Enter), Pause (Esc / P), Mute (M)
+// Keyboard Shortcuts for Title, Gate Answers (1-4 / Enter), Math Refill (X / 1-4), Pause (Esc / P), Mute (M)
 window.addEventListener("keydown", (e) => {
   const tag = e.target instanceof Element ? e.target.tagName : "";
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -892,6 +1706,14 @@ window.addEventListener("keydown", (e) => {
         return;
       }
     }
+    if (activeQuestion.isMasteryTrial && e.code === "Escape") {
+      e.preventDefault();
+      activeQuestion = null;
+      pendingFinishSummary = null;
+      engine.resetFinishTrigger();
+      setUiState("playing");
+      return;
+    }
     if (activeQuestion.checked && (e.code === "Enter" || e.code === "Space")) {
       e.preventDefault();
       smashActiveGateAndResume();
@@ -899,9 +1721,34 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
+  if (uiState === "math" && activeMathQuestion) {
+    if (activeMathQuestion.correct === null) {
+      const keyNum = Number(e.key);
+      if (keyNum >= 1 && keyNum <= activeMathQuestion.question.options.length) {
+        e.preventDefault();
+        submitMathAnswer(activeMathQuestion.question.options[keyNum - 1]);
+        return;
+      }
+      if (e.code === "Escape" && activeMathMode !== "tnt") {
+        e.preventDefault();
+        closeMathAndResume();
+      }
+    } else if (e.code === "Enter" || e.code === "Space" || e.code === "Escape") {
+      e.preventDefault();
+      closeMathAndResume();
+    }
+    return;
+  }
+
   if (uiState === "playing" && e.code === "KeyF" && !e.repeat) {
     e.preventDefault();
     performLocalSlap();
+    return;
+  }
+
+  if (uiState === "playing" && e.code === "KeyX" && !e.repeat) {
+    e.preventDefault();
+    openMathRefillQuiz();
     return;
   }
 
@@ -992,6 +1839,29 @@ const endJoystick = (e) => {
 walkJoystick?.addEventListener("pointerup", endJoystick);
 walkJoystick?.addEventListener("pointercancel", endJoystick);
 
+mobileMathBtn?.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  openMathRefillQuiz();
+});
+
+const stopMobileSprint = (e) => {
+  if (e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  engine.setMobileSprint(false);
+};
+
+mobileSprintBtn?.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  engine.setMobileSprint(true);
+});
+mobileSprintBtn?.addEventListener("pointerup", stopMobileSprint);
+mobileSprintBtn?.addEventListener("pointercancel", stopMobileSprint);
+mobileSprintBtn?.addEventListener("pointerleave", stopMobileSprint);
+
 mobileSlapBtn?.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   e.stopPropagation();
@@ -1020,7 +1890,12 @@ window.addEventListener("resize", syncMobileControlsVisibility);
 
 // ---------------- Boot ----------------
 
+onLangChange(() => {
+  applyStaticTranslations();
+});
+
 async function boot() {
+  applyStaticTranslations();
   syncMuteUi();
   syncAvatarSwatchDot(engine.getLocalAppearance());
   const loadedStations = await classroomCtrl.init({ initialJoinCode });

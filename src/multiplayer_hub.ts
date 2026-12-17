@@ -706,6 +706,7 @@ export class MultiplayerHub {
         if (peer.sessionId === session.sessionId) continue;
         if (!peer.state.joined) continue;
         if ((peer.state.roomCode || "PUBLIC") !== roomCode) continue;
+        if (peer.state.room === "lobby") continue;
         if (now - peer.state.lastSeenAt > MP_STALE_TIMEOUT_MS) continue;
         if ((peer.state.level ?? 1) !== aLevel) continue;
         if (Math.abs(peer.state.y - ay) > 2.3) continue;

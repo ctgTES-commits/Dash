@@ -3,22 +3,38 @@ import assert from "node:assert/strict";
 import {
   buildRunnerCourse,
   evaluateCourseGates,
+  evaluateEnemyCollisions,
   evaluateObstacleCollisions,
+  getEnemyStateAt,
   getPlatformTransformAt,
   sampleCourseSurfaceAt,
   sampleCourseTrackProgress,
 } from "./runner_course";
 import { ClassroomHub } from "./classroom_hub";
+import { checkMathQuizAnswer, generateMathQuizQuestion } from "./math_quiz";
+import { encodeQrMatrix, renderQrSvg } from "./qr_svg";
+import {
+  GERMAN_GRAMMAR_STATIONS,
+  VOCAB_ORBS_BY_LEVEL,
+  evaluateTaskAnswer,
+  getPublicStations,
+} from "./german_curriculum";
 
-test("all 6 winding courses build turns, ramps, jump pads, and stay within multiplayer bounds", () => {
+test("all 6 winding courses build 10 gates, turns, ramps, jump pads, crumbling stones, and Crash-style enemies", () => {
+  assert.equal(GERMAN_GRAMMAR_STATIONS.length, 6);
+
   for (let lvl = 1; lvl <= 6; lvl++) {
+    const station = GERMAN_GRAMMAR_STATIONS.find((s) => s.level === lvl);
+    assert.ok(station && station.tasks.length >= 10, `Curriculum level ${lvl} must have >= 10 tasks`);
+
     const course = buildRunnerCourse(lvl);
     assert.equal(course.level, lvl);
-    assert.equal(course.gates.length, 4, `Level ${lvl} must have 4 question gates`);
-    assert.ok(course.platforms.length >= 12, `Level ${lvl} should have multi-segment course`);
-    assert.ok(course.obstacles.length >= 6, `Level ${lvl} should have obstacles`);
+    assert.equal(course.gates.length, 10, `Level ${lvl} must have 10 question gates`);
+    assert.ok(course.platforms.length >= 24, `Level ${lvl} should have multi-segment 10-gate course`);
+    assert.ok(course.obstacles.length >= 8, `Level ${lvl} should have >= 8 obstacles`);
+    assert.ok(course.enemies.length >= 5, `Level ${lvl} must include >= 5 patrolling/charging enemies`);
 
-    // Must feature turns (yaw != 0), ramps, and jump pads
+    // Must feature turns (yaw != 0), ramps, jump pads, and crumbling platforms
     assert.ok(
       course.platforms.some((p) => Math.abs(p.yaw || 0) > 0.2),
       `Level ${lvl} must include left/right turns`,
@@ -28,13 +44,20 @@ test("all 6 winding courses build turns, ramps, jump pads, and stay within multi
       `Level ${lvl} must include sloped ramps`,
     );
     assert.ok(
+      course.platforms.some((p) => p.kind === "crumbling"),
+      `Level ${lvl} must include crumbling stepping platforms`,
+    );
+    assert.ok(
       course.obstacles.some((o) => o.kind === "jumppad"),
       `Level ${lvl} must include jump pads`,
     );
 
     // Every platform, gate, and finish stays inside [-220, 220] multiplayer sync bounds
     for (const p of course.platforms) {
-      assert.ok(Math.abs(p.x) <= 220 && Math.abs(p.z) <= 220, `Level ${lvl} platform ${p.id} out of bounds: (${p.x}, ${p.z})`);
+      assert.ok(
+        Math.abs(p.x) <= 220 && Math.abs(p.z) <= 220,
+        `Level ${lvl} platform ${p.id} out of bounds: (${p.x}, ${p.z})`,
+      );
     }
 
     // Spawn must sit solidly on a wide starting platform
@@ -54,7 +77,10 @@ test("all 6 winding courses build turns, ramps, jump pads, and stay within multi
     for (const gate of course.gates) {
       const surf = sampleCourseSurfaceAt(course, gate.x, gate.y, gate.z, 0.4, 0);
       assert.ok(surf, `Level ${lvl} gate ${gate.index} must rest on platform`);
-      assert.ok(gate.progressPct > prevPct && gate.progressPct < 1, `Level ${lvl} gate ${gate.index} progressPct valid`);
+      assert.ok(
+        gate.progressPct > prevPct && gate.progressPct < 1,
+        `Level ${lvl} gate ${gate.index} progressPct valid`,
+      );
       prevPct = gate.progressPct;
     }
     const finSurf = sampleCourseSurfaceAt(
@@ -66,7 +92,75 @@ test("all 6 winding courses build turns, ramps, jump pads, and stay within multi
       0,
     );
     assert.ok(finSurf, `Level ${lvl} finish podium must rest on platform`);
+
+    // Level must include 10s countdown TNT crates and Vocab & Tip orbs resting on solid platforms
+    assert.ok(course.tntCrates.length >= 2, `Level ${lvl} must include >= 2 TNT crates`);
+    for (const crate of course.tntCrates) {
+      assert.equal(crate.countdownSec, 10, `TNT crate ${crate.id} must have 10s countdown`);
+      const crateSurf = sampleCourseSurfaceAt(course, crate.x, crate.y, crate.z, 0.35, 0);
+      assert.ok(crateSurf, `Level ${lvl} TNT crate ${crate.id} must rest on solid platform`);
+    }
+
+    assert.ok(course.vocabOrbs.length >= 3, `Level ${lvl} must include >= 3 vocab & tip orbs`);
+    for (const orb of course.vocabOrbs) {
+      assert.ok(orb.termDe.length > 0 && orb.tipDe.length > 0 && orb.tipEn.length > 0);
+      const orbSurf = sampleCourseSurfaceAt(course, orb.x, orb.y - 1.2, orb.z, 0.35, 0);
+      assert.ok(orbSurf, `Level ${lvl} vocab orb ${orb.id} must hover over a solid platform`);
+    }
   }
+});
+
+test("crumbling platforms vanish when marked collapsed in collapsedPlatformIds", () => {
+  const course = buildRunnerCourse(1);
+  const crumb = course.platforms.find((p) => p.kind === "crumbling");
+  assert.ok(crumb, "Level 1 must include crumbling stepping stones");
+
+  const solidHit = sampleCourseSurfaceAt(course, crumb.x, crumb.y + 0.1, crumb.z, 0.4, 0);
+  assert.ok(solidHit, "Crumbling stone supports player initially");
+
+  const collapsed = new Set<string>([crumb.id]);
+  const missingHit = sampleCourseSurfaceAt(course, crumb.x, crumb.y + 0.1, crumb.z, 0.4, 0, collapsed);
+  assert.equal(missingHit, null, "Collapsed crumbling stone must not support player");
+});
+
+test("Crash-style patrolling enemies bounce when stomped from above and knock back on side impact", () => {
+  const course = buildRunnerCourse(1);
+  const enemy = course.enemies[0];
+  assert.ok(enemy, "Course must have enemies");
+
+  const es0 = getEnemyStateAt(enemy, 0);
+  const es1 = getEnemyStateAt(enemy, 0.75);
+  assert.ok(Math.hypot(es1.x - es0.x, es1.z - es0.z) > 0.05, "Enemy must patrol along its track");
+
+  // Stomping downward from slightly above bounces upward
+  const stompHit = evaluateEnemyCollisions(
+    course,
+    es0.x,
+    es0.y + 0.85,
+    es0.z,
+    -5.0,
+    0.38,
+    1.7,
+    0,
+  );
+  assert.equal(stompHit?.enemyId, enemy.id);
+  assert.equal(stompHit?.interaction, "stomp");
+  assert.ok(stompHit && stompHit.bounceVy >= 12);
+
+  // Side collision knocks runner away
+  const sideHit = evaluateEnemyCollisions(
+    course,
+    es0.x + 0.35,
+    es0.y + 0.1,
+    es0.z,
+    0,
+    0.38,
+    1.7,
+    0,
+  );
+  assert.equal(sideHit?.enemyId, enemy.id);
+  assert.equal(sideHit?.interaction, "hit");
+  assert.ok(sideHit && sideHit.knockVy > 5);
 });
 
 test("lateral moving bridges oscillate perpendicular to rotated track heading and carry surface velocity", () => {
@@ -121,20 +215,19 @@ test("rotated ramps interpolate elevation smoothly along heading and polyline pr
   assert.ok(endProg.progressPct >= 0.92);
 });
 
-test("cannot finish level until all 4 rotated question gates are answered", () => {
+test("cannot finish level until all 10 rotated question gates are answered", () => {
   const course = buildRunnerCourse(1);
   const answered = new Set<string>();
 
-  // Gate 0 is on a turned East-facing leg in Level 1
   const gate0 = course.gates[0];
   const checkAtGate0 = evaluateCourseGates(course, gate0.z, gate0.x, answered, gate0.y);
   assert.equal(checkAtGate0.triggeredGate?.index, 0);
   assert.equal(checkAtGate0.canCrossFinish, false);
 
-  // Even at finish coordinates, finish is locked if only 3/4 answered
-  answered.add(course.gates[0].taskId);
-  answered.add(course.gates[1].taskId);
-  answered.add(course.gates[2].taskId);
+  // Even at finish coordinates, finish is locked if only 9/10 answered
+  for (let i = 0; i < 9; i++) {
+    answered.add(course.gates[i].taskId);
+  }
   const partialCheck = evaluateCourseGates(
     course,
     course.finish.z,
@@ -145,8 +238,8 @@ test("cannot finish level until all 4 rotated question gates are answered", () =
   assert.equal(partialCheck.canCrossFinish, false);
   assert.equal(partialCheck.reachedFinish, false);
 
-  // Answering all 4 unlocks finish arch
-  answered.add(course.gates[3].taskId);
+  // Answering all 10 unlocks finish arch
+  answered.add(course.gates[9].taskId);
   const completeCheck = evaluateCourseGates(
     course,
     course.finish.z,
@@ -192,13 +285,11 @@ test("ClassroomHub host can toggle slapEnabled setting with valid hostToken", ()
   assert.equal(created.room.slapEnabled, false);
   assert.equal(hub.isSlapEnabled(created.room.code), false);
 
-  // Unauthorized hostToken must fail with 403
   const badUpdate = hub.updateRoomSettings(created.room.code, "wrong-token", { slapEnabled: true });
   assert.equal(badUpdate.ok, false);
   if (!badUpdate.ok) assert.equal(badUpdate.status, 403);
   assert.equal(hub.isSlapEnabled(created.room.code), false);
 
-  // Valid hostToken updates setting and broadcasts mp_room_settings
   const goodUpdate = hub.updateRoomSettings(created.room.code, created.hostToken, { slapEnabled: true });
   assert.equal(goodUpdate.ok, true);
   if (goodUpdate.ok) assert.equal(goodUpdate.room.slapEnabled, true);
@@ -212,3 +303,50 @@ test("ClassroomHub host can toggle slapEnabled setting with valid hostToken", ()
     ),
   );
 });
+
+test("Math quiz generator produces 4 distinct options, German hintDe, and verifiable correct answer", () => {
+  for (let lvl = 1; lvl <= 6; lvl++) {
+    const q = generateMathQuizQuestion(lvl);
+    assert.ok(q.prompt.includes("= ?"));
+    assert.equal(q.options.length, 4);
+    assert.equal(new Set(q.options).size, 4);
+    assert.ok(q.options.includes(q.correctAnswer));
+    assert.ok(q.hint.length > 3 && q.hintDe.length > 3, `Level ${lvl} math question must include DE & EN hints`);
+    assert.equal(checkMathQuizAnswer(q, q.correctAnswer), true);
+    const wrong = q.options.find((opt) => opt !== q.correctAnswer)!;
+    assert.equal(checkMathQuizAnswer(q, wrong), false);
+  }
+});
+
+test("Public grammar stations and answer checks expose German hints and explanations for all 60 tasks", () => {
+  const pub = getPublicStations();
+  assert.equal(pub.length, 6);
+  for (const st of pub) {
+    assert.ok((VOCAB_ORBS_BY_LEVEL[st.level] || []).length >= 3);
+    assert.equal(st.tasks.length, 10);
+    for (const task of st.tasks) {
+      assert.ok(task.promptHintDe.length > 4, `Missing German hint on ${task.id}`);
+      const evalRes = evaluateTaskAnswer(st.id, task.id, "__wrong__");
+      assert.equal(evalRes.ok, true);
+      if (evalRes.ok) {
+        assert.ok(evalRes.explanationDe.length > 6, `Missing German explanation on ${task.id}`);
+      }
+    }
+  }
+});
+
+test("QR SVG encoder generates valid finder squares and SVG markup for iPad join URLs", () => {
+  const sampleUrl = "https://ais-pre-example-classroom-host.run.app/?join=K7M4P2";
+  const mat = encodeQrMatrix(sampleUrl);
+  assert.ok(mat.size >= 21);
+  // Top-left finder corner (0,0)..(6,6) outer ring dark
+  assert.equal(mat.modules[0], 1);
+  assert.equal(mat.modules[6], 1);
+  assert.equal(mat.modules[3 * mat.size + 3], 1); // center dark module of finder
+
+  const svg = renderQrSvg(sampleUrl, { sizePx: 140 });
+  assert.ok(svg.startsWith("<svg "));
+  assert.ok(svg.includes('viewBox="0 0 '));
+  assert.ok(svg.includes("<path d=\"M"));
+});
+

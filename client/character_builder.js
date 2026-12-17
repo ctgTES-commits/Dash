@@ -3,7 +3,6 @@
 
 import * as THREE from "three";
 import {
-  AVATAR_LABELS,
   AVATAR_OPTIONS,
   buildCharacterAvatarRig,
   loadSavedAppearance,
@@ -11,15 +10,16 @@ import {
   sanitizeAppearance,
   saveAppearance,
 } from "./voxel/character_system.js";
+import { getAvatarPartLabel, getCbTabLabel, onLangChange, t } from "./i18n.js";
 
 const BACK_MOUNTED_GEAR = new Set(["backpack", "cape", "wings", "guitar", "jetpack"]);
 
 const CATEGORIES = [
-  { id: "head", label: "Head" },
-  { id: "hat", label: "Hat" },
-  { id: "face", label: "Face" },
-  { id: "outfit", label: "Outfit" },
-  { id: "gear", label: "Gear" },
+  { id: "head" },
+  { id: "hat" },
+  { id: "face" },
+  { id: "outfit" },
+  { id: "gear" },
 ];
 
 function createPedestalShadowTexture() {
@@ -72,18 +72,18 @@ export function createCharacterBuilderController({
             id="cb-name-input"
             name="characterName"
             class="cb-name-input"
-            placeholder="Name"
+            placeholder="${t("cbNamePlaceholder")}"
             maxlength="16"
-            aria-label="Character name"
+            aria-label="${t("cbNamePlaceholder")}"
             autocomplete="off"
             spellcheck="false"
           />
           <button type="button" class="cb-close-btn" aria-label="Close">&times;</button>
         </div>
-        <div class="cb-tabs" role="tablist" aria-label="Appearance categories"></div>
+        <div class="cb-tabs" role="tablist"></div>
         <div class="cb-body"></div>
         <div class="cb-footer">
-          <button type="button" class="cb-btn cb-btn-secondary" data-cb-action="randomize" aria-label="Randomize">
+          <button type="button" class="cb-btn cb-btn-secondary" data-cb-action="randomize" aria-label="${t("cbRandomize")}">
             <svg class="cb-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="3" width="18" height="18" rx="4" />
               <circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" />
@@ -92,13 +92,13 @@ export function createCharacterBuilderController({
               <circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" />
               <circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" />
             </svg>
-            <span>Randomize</span>
+            <span>${t("cbRandomize")}</span>
           </button>
-          <button type="button" class="cb-btn cb-btn-secondary" data-cb-action="wave" aria-label="Wave">
-            <span>Wave</span>
+          <button type="button" class="cb-btn cb-btn-secondary" data-cb-action="wave" aria-label="${t("cbWave")}">
+            <span>${t("cbWave")}</span>
           </button>
           <button type="button" class="cb-btn cb-btn-primary" data-cb-action="save">
-            <span>Save</span>
+            <span>${t("cbSave")}</span>
           </button>
         </div>
       </div>
@@ -114,6 +114,27 @@ export function createCharacterBuilderController({
   const randomizeBtnEl = dialogEl.querySelector('[data-cb-action="randomize"]');
   const waveBtnEl = dialogEl.querySelector('[data-cb-action="wave"]');
   const saveBtnEl = dialogEl.querySelector('[data-cb-action="save"]');
+
+  function applyLocalization() {
+    if (nameInputEl) {
+      nameInputEl.placeholder = t("cbNamePlaceholder");
+      nameInputEl.setAttribute("aria-label", t("cbNamePlaceholder"));
+    }
+    if (randomizeBtnEl) {
+      randomizeBtnEl.setAttribute("aria-label", t("cbRandomize"));
+      const sp = randomizeBtnEl.querySelector("span");
+      if (sp) sp.textContent = t("cbRandomize");
+    }
+    if (waveBtnEl) {
+      waveBtnEl.setAttribute("aria-label", t("cbWave"));
+      const sp = waveBtnEl.querySelector("span");
+      if (sp) sp.textContent = t("cbWave");
+    }
+    if (saveBtnEl) {
+      const sp = saveBtnEl.querySelector("span");
+      if (sp) sp.textContent = t("cbSave");
+    }
+  }
 
   // Mandatory Safari light-dismiss backdrop click fallback
   const onBackdropClick = (e) => {
@@ -407,7 +428,7 @@ export function createCharacterBuilderController({
       btn.type = "button";
       btn.className = "cb-chip" + (val === currentValue ? " is-active" : "");
       btn.setAttribute("aria-pressed", val === currentValue ? "true" : "false");
-      btn.textContent = AVATAR_LABELS[val] || val;
+      btn.textContent = getAvatarPartLabel(val);
       btn.addEventListener("click", () => onSelect(val));
       wrap.appendChild(btn);
     }
@@ -440,7 +461,7 @@ export function createCharacterBuilderController({
       btn.type = "button";
       btn.className = "cb-swatch" + (isAct ? " is-active" : "");
       btn.style.backgroundColor = hex;
-      btn.setAttribute("aria-label", `Color ${i + 1}`);
+      btn.setAttribute("aria-label", t("cbColorAria", { i: i + 1 }));
       btn.setAttribute("aria-pressed", isAct ? "true" : "false");
       btn.addEventListener("click", () => onSelect(hex));
       wrap.appendChild(btn);
@@ -473,7 +494,7 @@ export function createCharacterBuilderController({
       btn.role = "tab";
       btn.className = "cb-tab-btn" + (isAct ? " is-active" : "");
       btn.setAttribute("aria-selected", isAct ? "true" : "false");
-      btn.textContent = cat.label;
+      btn.textContent = getCbTabLabel(cat.id);
       btn.addEventListener("click", () => {
         activeCategory = cat.id;
         updateCategoryFraming();
@@ -714,7 +735,14 @@ export function createCharacterBuilderController({
     return { ...draft };
   }
 
+  const unsubLang = onLangChange(() => {
+    applyLocalization();
+    renderTabs();
+    renderControls();
+  });
+
   function dispose() {
+    unsubLang();
     stopPreviewLoop();
     dialogEl.removeEventListener("click", onBackdropClick);
     dialogEl.removeEventListener("keydown", stopWorldKeys);
@@ -740,6 +768,7 @@ export function createCharacterBuilderController({
     camera = null;
   }
 
+  applyLocalization();
   renderTabs();
   renderControls();
 

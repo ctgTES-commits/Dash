@@ -69,6 +69,55 @@ class RunnerSoundFX {
     this.tone({ freq: 290, endFreq: 610, type: "sine", gain: 0.09, dur: 0.14 });
   }
 
+  playDoubleJump() {
+    this.tone({ freq: 440, endFreq: 960, type: "sine", gain: 0.095, dur: 0.15 });
+    this.tone({ freq: 660, endFreq: 1320, type: "triangle", gain: 0.06, dur: 0.14, delay: 0.03 });
+  }
+
+  playEnemyStomp() {
+    this.tone({ freq: 220, endFreq: 640, type: "triangle", gain: 0.11, dur: 0.14 });
+    this.tone({ freq: 520, endFreq: 920, type: "sine", gain: 0.075, dur: 0.15, delay: 0.04 });
+  }
+
+  playEnemySlap() {
+    this.tone({ freq: 480, endFreq: 110, type: "triangle", gain: 0.125, dur: 0.12 });
+    this.tone({ freq: 280, endFreq: 860, type: "sine", gain: 0.065, dur: 0.14, delay: 0.04 });
+  }
+
+  playStaminaRefill() {
+    this.tone({ freq: 523.25, endFreq: 783.99, type: "triangle", gain: 0.085, dur: 0.12 });
+    this.tone({ freq: 783.99, endFreq: 1046.5, type: "sine", gain: 0.09, dur: 0.18, delay: 0.07 });
+  }
+
+  playTntStart() {
+    this.tone({ freq: 587.33, endFreq: 880, type: "square", gain: 0.055, dur: 0.09 });
+    this.tone({ freq: 880, endFreq: 698.46, type: "triangle", gain: 0.07, dur: 0.12, delay: 0.08 });
+  }
+
+  playTntTick(urgent = false) {
+    this.tone({
+      freq: urgent ? 1046.5 : 740,
+      endFreq: urgent ? 920 : 660,
+      type: urgent ? "square" : "triangle",
+      gain: urgent ? 0.07 : 0.045,
+      dur: urgent ? 0.075 : 0.055,
+    });
+  }
+
+  playExplosion() {
+    this.tone({ freq: 155, endFreq: 36, type: "sawtooth", gain: 0.16, dur: 0.42 });
+    this.tone({ freq: 98, endFreq: 28, type: "triangle", gain: 0.14, dur: 0.48, delay: 0.03 });
+  }
+
+  playVocabOrb() {
+    this.tone({ freq: 659.25, endFreq: 987.77, type: "sine", gain: 0.085, dur: 0.12 });
+    this.tone({ freq: 987.77, endFreq: 1318.5, type: "triangle", gain: 0.075, dur: 0.16, delay: 0.06 });
+  }
+
+  playCrumble() {
+    this.tone({ freq: 165, endFreq: 85, type: "sawtooth", gain: 0.045, dur: 0.12 });
+  }
+
   playLand() {
     this.tone({ freq: 145, endFreq: 72, type: "triangle", gain: 0.06, dur: 0.08 });
   }

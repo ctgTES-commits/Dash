@@ -1,4 +1,6 @@
 // Classroom Join / Teacher Host & German Grammar Challenge UI for GeminIsland
+import { renderQrSvg } from "../src/qr_svg.ts";
+import { onLangChange, renderLangSwitchHtml, setLang, t } from "./i18n.js";
 
 const STORAGE_CLASSROOM_KEY = "geminisland_classroom_session_v1";
 const STORAGE_SOLO_PROGRESS_KEY = "geminisland_grammar_solo_v1";
@@ -91,6 +93,7 @@ export function createClassroomController({
   onRoomSettingsChanged,
   onFocusStation,
   onOpenAvatarBuilder,
+  onStudentFreshJoined,
 } = {}) {
   let stations = [];
   let savedSession = readJsonStorage(STORAGE_CLASSROOM_KEY);
@@ -197,7 +200,7 @@ export function createClassroomController({
         roomCode: activeRoom.code,
         studentId: null,
         level: 1,
-        name: "Teacher",
+        name: t("clTeacherName"),
       };
     }
     return {
@@ -231,7 +234,7 @@ export function createClassroomController({
         hudCodeEl.textContent = `${activeRoom.code} · ${activeStudent.name}`;
         hudCodeEl.hidden = false;
       } else if (isHostingRoom()) {
-        hudCodeEl.textContent = `Class ${activeRoom.code} (${activeRoom.studentCount || 0})`;
+        hudCodeEl.textContent = `${t("classPrefix", { code: activeRoom.code, name: activeRoom.studentCount || 0 })}`;
         hudCodeEl.hidden = false;
       } else {
         hudCodeEl.hidden = true;
@@ -240,32 +243,32 @@ export function createClassroomController({
 
     if (hudLevelEl) {
       if (isHostingRoom()) {
-        hudLevelEl.textContent = "Teacher Host";
+        hudLevelEl.textContent = t("clSessionHost");
       } else if (completedCount >= total) {
-        hudLevelEl.textContent = `All ${total} Done`;
+        hudLevelEl.textContent = t("clDoneStatus");
       } else {
-        hudLevelEl.textContent = `Lvl ${Math.min(total, prog.unlockedLevel || 1)}/${total}`;
+        hudLevelEl.textContent = `${t("lvlShort", { level: Math.min(total, prog.unlockedLevel || 1) })}/${total}`;
       }
       hudLevelEl.hidden = !isJoinedPlayer() && !isHostingRoom() && completedCount === 0;
     }
 
     if (classroomBtnEl) {
       if (isJoinedPlayer()) {
-        classroomBtnEl.textContent = "Class";
+        classroomBtnEl.textContent = t("clSessionJoined");
       } else if (isHostingRoom()) {
-        classroomBtnEl.textContent = "Roster";
+        classroomBtnEl.textContent = t("rosterPrefix", { code: activeRoom?.code || "" });
       } else {
-        classroomBtnEl.textContent = "Join / Host Class";
+        classroomBtnEl.textContent = t("joinHostClass");
       }
     }
 
     if (nextStationBtnEl) {
       if (nextSt) {
         nextStationBtnEl.hidden = false;
-        nextStationBtnEl.textContent =
-          completedCount >= total
-            ? `Review Lvl ${nextSt.level}`
-            : `Next: Lvl ${nextSt.level} ${nextSt.title}`;
+        nextStationBtnEl.textContent = t("startLevelBtn", {
+          level: nextSt.level,
+          title: nextSt.title,
+        });
       } else {
         nextStationBtnEl.hidden = true;
       }
@@ -307,66 +310,84 @@ export function createClassroomController({
                 <tr class="${isMe ? "is-self" : ""}">
                   <td>
                     <span class="cr-dot" style="background:${escapeHtml(st.color || "#3b82f6")}"></span>
-                    <span>${escapeHtml(st.name)}${isMe ? " (You)" : ""}</span>
+                    <span>${escapeHtml(st.name)}${isMe ? escapeHtml(t("clYouSuffix")) : ""}</span>
                   </td>
-                  <td>${doneCount >= totalLevels ? "Done" : `Level ${st.unlockedLevel}`}</td>
+                  <td>${doneCount >= totalLevels ? escapeHtml(t("clDoneStatus")) : escapeHtml(t("clLevelStatus", { lvl: st.unlockedLevel }))}</td>
                   <td>${doneCount}/${totalLevels}</td>
                   <td>${totalStars} ★</td>
                 </tr>
               `;
             })
             .join("")
-        : `<tr><td colspan="4" class="cr-empty-row">Waiting for students to join via code or link…</td></tr>`;
+        : `<tr><td colspan="4" class="cr-empty-row">${escapeHtml(t("clEmptyStudents"))}</td></tr>`;
+
+      let qrSvgHtml = "";
+      try {
+        qrSvgHtml = renderQrSvg(shareUrl, { sizePx: 124, quietModules: 2 });
+      } catch {
+        qrSvgHtml = "";
+      }
 
       classroomDialogEl.innerHTML = `
         <div class="cl-shell">
           <div class="cl-header">
             <div>
-              <div class="cl-eyebrow">${hosting ? "Teacher Classroom Session" : "Joined Classroom"}</div>
-              <h2 class="cl-title">${escapeHtml(room.title || `Class ${room.code}`)}</h2>
+              <div class="cl-eyebrow">${escapeHtml(hosting ? t("clSessionHost") : t("clSessionJoined"))}</div>
+              <h2 class="cl-title">${escapeHtml(room.title || `${t("clCodeLabel")} ${room.code}`)}</h2>
             </div>
-            <button type="button" class="cb-close-btn cl-close-btn" data-cl-close aria-label="Close">&times;</button>
+            <div class="cl-header-actions">
+              ${renderLangSwitchHtml("cl-lang")}
+              <button type="button" class="cb-close-btn cl-close-btn" data-cl-close aria-label="Close">&times;</button>
+            </div>
           </div>
 
           <div class="cl-code-card">
-            <div class="cl-code-block">
-              <span class="cl-code-label">iPad Join Code</span>
-              <span class="cl-code-value">${escapeHtml(room.code)}</span>
+            <div class="cl-code-qr-row">
+              <div class="cl-code-meta">
+                <div class="cl-code-block">
+                  <span class="cl-code-label">${escapeHtml(t("clIpadCode"))}</span>
+                  <span class="cl-code-value">${escapeHtml(room.code)}</span>
+                </div>
+                <div class="cl-link-actions">
+                  <button type="button" class="cl-btn cl-btn-primary" data-cl-copy-link>
+                    ${escapeHtml(copiedLinkActive ? t("clLinkCopied") : t("clCopyLink"))}
+                  </button>
+                  <button type="button" class="cl-btn cl-btn-secondary" data-cl-refresh>
+                    ${escapeHtml(t("clRefresh"))}
+                  </button>
+                </div>
+                <div class="cl-share-url" title="${escapeHtml(shareUrl)}">${escapeHtml(shareUrl)}</div>
+              </div>
+              ${
+                qrSvgHtml
+                  ? `<div class="cl-qr-box" aria-label="QR ${escapeHtml(room.code)}">
+                      ${qrSvgHtml}
+                      <span class="cl-qr-caption">${escapeHtml(t("clScanIpad"))}</span>
+                    </div>`
+                  : ""
+              }
             </div>
-            <div class="cl-link-actions">
-              <button type="button" class="cl-btn cl-btn-primary" data-cl-copy-link>
-                ${copiedLinkActive ? "Link Copied!" : "Copy iPad Join Link"}
-              </button>
-              <button type="button" class="cl-btn cl-btn-secondary" data-cl-refresh>
-                Refresh
-              </button>
-            </div>
-            <div class="cl-share-url" title="${escapeHtml(shareUrl)}">${escapeHtml(shareUrl)}</div>
           </div>
 
           <div class="cl-setting-bar">
             <div>
-              <div class="cl-setting-title">Player Slap Mode</div>
+              <div class="cl-setting-title">${escapeHtml(t("clSlapMode"))}</div>
               <div class="cl-setting-sub">
-                ${
-                  room.slapEnabled !== false
-                    ? "On — players can slap &amp; knock down nearby runners (F / iPad button)"
-                    : "Off — non-contact race mode"
-                }
+                ${escapeHtml(room.slapEnabled !== false ? t("clSlapOnSub") : t("clSlapOffSub"))}
               </div>
             </div>
             ${
               hosting && hostToken
-                ? `<button type="button" class="cl-toggle-pill ${room.slapEnabled !== false ? "is-on" : ""}" data-cl-toggle-slap aria-pressed="${room.slapEnabled !== false ? "true" : "false"}">${room.slapEnabled !== false ? "ON" : "OFF"}</button>`
-                : `<span class="cl-setting-badge ${room.slapEnabled !== false ? "is-on" : ""}">${room.slapEnabled !== false ? "ON" : "OFF"}</span>`
+                ? `<button type="button" class="cl-toggle-pill ${room.slapEnabled !== false ? "is-on" : ""}" data-cl-toggle-slap aria-pressed="${room.slapEnabled !== false ? "true" : "false"}">${escapeHtml(room.slapEnabled !== false ? t("clOn") : t("clOff"))}</button>`
+                : `<span class="cl-setting-badge ${room.slapEnabled !== false ? "is-on" : ""}">${escapeHtml(room.slapEnabled !== false ? t("clOn") : t("clOff"))}</span>`
             }
           </div>
 
           <div class="cl-roster-head">
-            <span>Students (${students.length})</span>
+            <span>${escapeHtml(t("clStudentsCount", { count: students.length }))}</span>
             ${
               joined
-                ? `<button type="button" class="cl-link-btn" data-cl-customize>Customize Avatar</button>`
+                ? `<button type="button" class="cl-link-btn" data-cl-customize>${escapeHtml(t("clCustomizeAvatar"))}</button>`
                 : ""
             }
           </div>
@@ -375,10 +396,10 @@ export function createClassroomController({
             <table class="cl-table">
               <thead>
                 <tr>
-                  <th>Student</th>
-                  <th>Status</th>
-                  <th>Places</th>
-                  <th>Stars</th>
+                  <th>${escapeHtml(t("clColStudent"))}</th>
+                  <th>${escapeHtml(t("clColStatus"))}</th>
+                  <th>${escapeHtml(t("clColPlaces"))}</th>
+                  <th>${escapeHtml(t("clColStars"))}</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
@@ -388,11 +409,11 @@ export function createClassroomController({
           <div class="cl-footer">
             ${
               hosting
-                ? `<button type="button" class="cl-btn cl-btn-secondary" data-cl-switch-student>Also Join as Player</button>`
-                : `<button type="button" class="cl-btn cl-btn-primary" data-cl-goto-next>Go to Next Course</button>`
+                ? `<button type="button" class="cl-btn cl-btn-secondary" data-cl-switch-student>${escapeHtml(t("clAlsoJoinPlayer"))}</button>`
+                : `<button type="button" class="cl-btn cl-btn-primary" data-cl-goto-next>${escapeHtml(t("clGotoNextCourse"))}</button>`
             }
             <button type="button" class="cl-btn cl-btn-ghost" data-cl-leave>
-              ${hosting ? "Close Host View" : "Leave Class"}
+              ${escapeHtml(hosting ? t("clCloseHost") : t("clLeaveClass"))}
             </button>
           </div>
         </div>
@@ -416,10 +437,13 @@ export function createClassroomController({
       <div class="cl-shell">
         <div class="cl-header">
           <div>
-            <div class="cl-eyebrow">GeminIsland Deutsch</div>
-            <h2 class="cl-title">Classroom &amp; iPad Player Join</h2>
+            <div class="cl-eyebrow">${escapeHtml(t("clEyebrow"))}</div>
+            <h2 class="cl-title">${escapeHtml(t("clTitle"))}</h2>
           </div>
-          <button type="button" class="cb-close-btn cl-close-btn" data-cl-close aria-label="Close">&times;</button>
+          <div class="cl-header-actions">
+            ${renderLangSwitchHtml("cl-lang")}
+            <button type="button" class="cb-close-btn cl-close-btn" data-cl-close aria-label="Close">&times;</button>
+          </div>
         </div>
 
         <div class="cl-tabs" role="tablist">
@@ -430,7 +454,7 @@ export function createClassroomController({
             aria-selected="${classroomTab === "join" ? "true" : "false"}"
             data-cl-tab="join"
           >
-            Join as Student
+            ${escapeHtml(t("clJoinTab"))}
           </button>
           <button
             type="button"
@@ -439,7 +463,7 @@ export function createClassroomController({
             aria-selected="${classroomTab === "host" ? "true" : "false"}"
             data-cl-tab="host"
           >
-            Create Class (Teacher)
+            ${escapeHtml(t("clHostTab"))}
           </button>
         </div>
 
@@ -448,7 +472,7 @@ export function createClassroomController({
             ? `
           <form class="cl-form" data-cl-join-form>
             <label class="cl-field">
-              <span>Class Code</span>
+              <span>${escapeHtml(t("clCodeLabel"))}</span>
               <input
                 type="text"
                 name="code"
@@ -456,51 +480,51 @@ export function createClassroomController({
                 maxlength="8"
                 autocomplete="off"
                 autocapitalize="characters"
-                placeholder="e.g. K7M4P2"
+                placeholder="${escapeHtml(t("clCodePlaceholder"))}"
                 value="${escapeHtml(joinCodeDraft)}"
                 required
               />
             </label>
 
             <label class="cl-field">
-              <span>Your First Name</span>
+              <span>${escapeHtml(t("clNameLabel"))}</span>
               <input
                 type="text"
                 name="name"
                 class="cl-input"
                 maxlength="16"
                 autocomplete="given-name"
-                placeholder="e.g. Lukas or Maya"
+                placeholder="${escapeHtml(t("clNamePlaceholder"))}"
                 value="${escapeHtml(joinNameDraft)}"
                 required
               />
             </label>
 
             <div class="cl-field">
-              <span>Player Color</span>
+              <span>${escapeHtml(t("clColorLabel"))}</span>
               <div class="cl-swatches">${swatchesHtml}</div>
             </div>
 
             ${classroomError ? `<p class="cl-error" role="alert">${escapeHtml(classroomError)}</p>` : ""}
 
             <button type="submit" class="cl-btn cl-btn-primary cl-btn-lg">
-              Join Island as Player
+              ${escapeHtml(t("clJoinSubmitBtn"))}
             </button>
           </form>
         `
             : `
           <form class="cl-form" data-cl-host-form>
             <p class="cl-lead">
-              Generate a 6-character code and direct link for students to join this island on their iPads and track their German grammar level progress live.
+              ${escapeHtml(t("clHostLead"))}
             </p>
             <label class="cl-field">
-              <span>Class Name (optional)</span>
+              <span>${escapeHtml(t("clHostTitleLabel"))}</span>
               <input
                 type="text"
                 name="title"
                 class="cl-input"
                 maxlength="40"
-                placeholder="e.g. Deutsch Klasse 7B"
+                placeholder="${escapeHtml(t("clHostTitlePlaceholder"))}"
                 value="${escapeHtml(hostTitleDraft)}"
               />
             </label>
@@ -511,13 +535,13 @@ export function createClassroomController({
                 name="slapEnabled"
                 ${hostSlapEnabledDraft ? "checked" : ""}
               />
-              <span>Allow Player Slap (knock down other runners)</span>
+              <span>${escapeHtml(t("clAllowSlapLabel"))}</span>
             </label>
 
             ${classroomError ? `<p class="cl-error" role="alert">${escapeHtml(classroomError)}</p>` : ""}
 
             <button type="submit" class="cl-btn cl-btn-primary cl-btn-lg">
-              Create iPad Class Link &amp; Code
+              ${escapeHtml(t("clCreateBtn"))}
             </button>
           </form>
         `
@@ -812,7 +836,10 @@ export function createClassroomController({
       });
       const data = await res.json();
       if (!res.ok || !data?.ok) {
-        classroomError = data?.error || "Could not join classroom.";
+        classroomError =
+          res.status === 404
+            ? t("clCodeNotFound", { code: cleanCode })
+            : data?.error || t("clJoinFailed");
         if (classroomDialogEl?.open) renderClassroomDialog();
         return { ok: false, error: classroomError };
       }
@@ -831,7 +858,7 @@ export function createClassroomController({
       emitSessionChange(true);
       return { ok: true, student: data.student, room: data.room };
     } catch {
-      classroomError = "Network issue while joining classroom.";
+      classroomError = t("clNetJoinError");
       if (classroomDialogEl?.open) renderClassroomDialog();
       return { ok: false, error: classroomError };
     }
@@ -850,7 +877,7 @@ export function createClassroomController({
       });
       const data = await res.json();
       if (!res.ok || !data?.ok) {
-        classroomError = data?.error || "Could not create classroom session.";
+        classroomError = data?.error || t("clCreateFailed");
         if (classroomDialogEl?.open) renderClassroomDialog();
         return { ok: false, error: classroomError };
       }
@@ -868,7 +895,7 @@ export function createClassroomController({
       if (classroomDialogEl?.open) renderClassroomDialog();
       return { ok: true, room: data.room };
     } catch {
-      classroomError = "Network issue while creating classroom.";
+      classroomError = t("clNetCreateError");
       if (classroomDialogEl?.open) renderClassroomDialog();
       return { ok: false, error: classroomError };
     }
@@ -888,14 +915,14 @@ export function createClassroomController({
       });
       const data = await res.json();
       if (!res.ok || !data?.ok || !data.room) {
-        onShowToast?.(data?.error || "Could not update room settings.");
+        onShowToast?.(data?.error || t("clSettingsFailed"));
         return null;
       }
       activeRoom = data.room;
       persistSession();
       onRoomSettingsChanged?.({ slapEnabled: data.room.slapEnabled !== false, room: data.room });
       onShowToast?.(
-        data.room.slapEnabled !== false ? "Player Slap turned ON" : "Player Slap turned OFF",
+        data.room.slapEnabled !== false ? t("clSlapToastOn") : t("clSlapToastOff"),
       );
       if (classroomDialogEl?.open) renderClassroomDialog();
       return data.room;
@@ -971,7 +998,7 @@ export function createClassroomController({
           };
           emitSessionChange(false);
           if (data.unlockedNextLevel) {
-            onShowToast?.(`Level ${Math.min(stations.length, activeStudent.unlockedLevel)} unlocked!`);
+            onShowToast?.(t("clLevelUnlockedToast", { lvl: Math.min(stations.length, activeStudent.unlockedLevel) }));
           }
         }
       } else {
@@ -1109,7 +1136,7 @@ export function createClassroomController({
           studentId: savedSession.student.id,
         });
         if (reJoined.ok) {
-          onShowToast?.(`Welcome back, ${reJoined.student.name}! (${reJoined.room.code})`);
+          onShowToast?.(t("clWelcomeBack", { name: reJoined.student.name, code: reJoined.room.code }));
           const target = getNextTargetStation();
           if (target) setTimeout(() => onFocusStation?.(target.id), 450);
           return stations;
@@ -1124,7 +1151,7 @@ export function createClassroomController({
       if (found) {
         openClassroomDialog("join", cleanUrlCode);
       } else {
-        classroomError = `Class code "${cleanUrlCode}" was not found or expired.`;
+        classroomError = t("clCodeNotFound", { code: cleanUrlCode });
         openClassroomDialog("join", cleanUrlCode);
       }
       return stations;
@@ -1181,6 +1208,12 @@ export function createClassroomController({
     const target = e.target;
     if (!(target instanceof Element)) return;
 
+    const langBtn = target.closest("[data-lang-set]");
+    if (langBtn) {
+      setLang(langBtn.getAttribute("data-lang-set"));
+      return;
+    }
+
     if (target.closest("[data-cl-close]")) {
       classroomDialogEl.close();
       return;
@@ -1208,7 +1241,7 @@ export function createClassroomController({
         copiedLinkActive = false;
         if (classroomDialogEl.open) renderClassroomDialog();
       }, 2200);
-      onShowToast?.(`Copied link for class ${activeRoom.code}!`);
+      onShowToast?.(t("clCopiedToast", { code: activeRoom.code }));
       return;
     }
     if (target.closest("[data-cl-toggle-slap]")) {
@@ -1289,9 +1322,13 @@ export function createClassroomController({
       });
       if (res.ok) {
         classroomDialogEl.close();
-        onShowToast?.(`Joined ${res.room.title} as ${res.student.name}!`);
-        const nextSt = getNextTargetStation();
-        if (nextSt) onFocusStation?.(nextSt.id);
+        onShowToast?.(t("clJoinedCustomizeToast", { title: res.room.title, name: res.student.name }));
+        if (onStudentFreshJoined) {
+          onStudentFreshJoined({ room: res.room, student: res.student });
+        } else {
+          const nextSt = getNextTargetStation();
+          if (nextSt) onFocusStation?.(nextSt.id);
+        }
       }
       return;
     }
@@ -1416,6 +1453,7 @@ export function createClassroomController({
         ok: true,
         correct: Boolean(data.correct),
         explanation: data.explanation || "",
+        explanationDe: data.explanationDe || data.explanation || "",
         correctAnswerDisplay: data.correctAnswerDisplay || "",
       };
     } catch {
@@ -1493,6 +1531,13 @@ export function createClassroomController({
       return { ok: false, error: "Network error" };
     }
   }
+
+  onLangChange(() => {
+    syncHud();
+    if (classroomDialogEl?.open) {
+      renderClassroomDialog();
+    }
+  });
 
   return {
     init,

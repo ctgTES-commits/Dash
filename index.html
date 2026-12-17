@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="de">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>GeminIsland Dash</title>
+    <title>GeminIsland Dash · Deutsch-Parcours</title>
     <meta
       name="description"
-      content="3D voxel obstacle-course runner where students sprint through six German grammar levels and unlock the Finish Crown by answering all course gates."
+      content="3D-Voxel-Hindernisparcours: Weiche Hindernissen &amp; TNT-Kisten aus und meistere alle 10 deutschen Grammatik-Tore bis zur Zielkrone."
     />
     <meta name="theme-color" content="#6db3f2" />
 
@@ -19,19 +19,19 @@
     <!-- Open Graph -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="GeminIsland Dash" />
-    <meta property="og:locale" content="en_US" />
-    <meta property="og:title" content="GeminIsland Dash" />
+    <meta property="og:locale" content="de_DE" />
+    <meta property="og:title" content="GeminIsland Dash · Deutsch-Parcours" />
     <meta
       property="og:description"
-      content="3D voxel obstacle-course runner where students sprint through six German grammar levels and unlock the Finish Crown by answering all course gates."
+      content="3D-Voxel-Hindernisparcours: Weiche Hindernissen &amp; TNT-Kisten aus und meistere alle 10 deutschen Grammatik-Tore bis zur Zielkrone."
     />
 
     <!-- X / Twitter -->
     <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="GeminIsland Dash" />
+    <meta name="twitter:title" content="GeminIsland Dash · Deutsch-Parcours" />
     <meta
       name="twitter:description"
-      content="3D voxel obstacle-course runner where students sprint through six German grammar levels and unlock the Finish Crown by answering all course gates."
+      content="3D-Voxel-Hindernisparcours: Weiche Hindernissen &amp; TNT-Kisten aus und meistere alle 10 deutschen Grammatik-Tore bis zur Zielkrone."
     />
 
     <!-- Apple Web App -->
@@ -44,13 +44,16 @@
   </head>
   <body data-state="title">
     <!-- Full-Bleed Live 3D Voxel Obstacle Course -->
-    <canvas id="world-canvas" aria-label="3D voxel obstacle course"></canvas>
+    <canvas id="world-canvas" aria-label="3D-Voxel-Hindernisparcours"></canvas>
 
     <!-- Transient Banner Toast -->
     <div id="weave-toast" class="weave-toast" role="status" aria-live="polite" hidden></div>
 
+    <!-- Floating German Vocab & Quick-Tip Banner -->
+    <div id="vocab-banner" class="vocab-banner" role="status" aria-live="polite" hidden></div>
+
     <!-- TITLE SCREEN OVERLAY -->
-    <section id="title-overlay" class="title-overlay" aria-label="Game start screen">
+    <section id="title-overlay" class="title-overlay" aria-label="Startbildschirm">
       <div class="title-card">
         <header class="title-head">
           <div class="title-brand">
@@ -63,7 +66,9 @@
             </svg>
             <div>
               <h1 class="title-heading">GeminIsland Dash</h1>
-              <p class="title-premise">Dodge 3D obstacles &amp; answer all 4 German grammar gates to win the Crown.</p>
+              <p id="title-premise" class="title-premise">
+                Weiche 3D-Hindernissen aus, entschärfe TNT-Mathe-Kisten &amp; meistere alle 10 Grammatik-Tore bis zur Krone.
+              </p>
             </div>
           </div>
 
@@ -75,61 +80,83 @@
                 <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
                 <path d="M16 3.13a4 4 0 0 1 0 7.75" />
               </svg>
-              <span id="title-class-label">Join / Host Class</span>
+              <span id="title-class-label">Klasse beitreten / hosten</span>
             </button>
 
             <button type="button" id="title-avatar-btn" class="ui-chip-btn">
               <span class="avatar-swatch-dot" id="title-avatar-dot" aria-hidden="true"></span>
-              <span>Runner</span>
+              <span id="title-avatar-label">Läufer</span>
             </button>
+
+            <div id="title-lang-switch"></div>
           </div>
         </header>
 
-        <div id="title-level-grid" class="level-grid" role="listbox" aria-label="Select level"></div>
+        <div id="title-level-grid" class="level-grid" role="listbox" aria-label="Level wählen"></div>
 
         <div class="title-cta-row">
           <button type="button" id="start-run-btn" class="start-run-btn" data-start="true">
             <svg class="btn-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <polygon points="6,4 20,12 6,20" />
             </svg>
-            <span id="start-run-label">Start Level 1</span>
+            <span id="start-run-label">Level 1 starten</span>
           </button>
         </div>
 
-        <p class="title-controls-hint">
-          WASD / Arrows Move &middot; Q/E Turn Camera &middot; Space Jump &middot; F Slap &middot; R Auto-Run &middot; Esc Pause
+        <p id="title-controls-hint" class="title-controls-hint">
+          WASD / Pfeile Bewegen &middot; Shift Sprint &middot; Leertaste&times;2 Doppelsprung &middot; F Klatsch &middot; X +Ausdauer Mathe &middot; Esc Pause
         </p>
       </div>
     </section>
 
     <!-- IN-RUN HUD (compact corner clusters leaving >85% viewport unobstructed) -->
-    <header id="game-hud" class="game-hud" aria-label="Course progress" hidden>
-      <!-- Top-Left: Level + 4 Gate Pips + Class Tag -->
+    <header id="game-hud" class="game-hud" aria-label="Kursfortschritt" hidden>
+      <!-- Top-Left: Level + Gate Pips + Combo Streak + Class Tag -->
       <div class="hud-left">
         <div class="hud-chip hud-level-chip">
           <span id="hud-level-label">Lvl 1 &middot; Artikel-Tor</span>
         </div>
-        <div class="hud-chip hud-gates-chip" aria-label="Questions answered">
-          <span class="hud-gates-title">Gates</span>
+        <div class="hud-chip hud-gates-chip" aria-label="Gelöste Tore">
+          <span id="hud-gates-title" class="hud-gates-title">Tore</span>
           <div id="hud-gate-pips" class="hud-gate-pips">
             <span class="gate-pip">1</span>
             <span class="gate-pip">2</span>
             <span class="gate-pip">3</span>
             <span class="gate-pip">4</span>
+            <span class="gate-pip">5</span>
+            <span class="gate-pip">6</span>
+            <span class="gate-pip">7</span>
+            <span class="gate-pip">8</span>
+            <span class="gate-pip">9</span>
+            <span class="gate-pip">10</span>
           </div>
         </div>
+        <span id="hud-combo-pill" class="hud-chip hud-combo-chip" hidden></span>
         <span id="hud-class-badge" class="hud-chip hud-class-badge" hidden></span>
       </div>
 
-      <!-- Top-Center: Linear Obstacle Track Progress Bar -->
-      <div class="hud-center" aria-label="Track progress">
+      <!-- Top-Center: Track Progress + Stamina Meter & Math Refill -->
+      <div id="hud-center" class="hud-center" aria-label="Streckenfortschritt und Sprint-Ausdauer">
         <div class="track-bar">
           <div id="track-fill" class="track-fill" style="width: 0%"></div>
-          <span class="track-marker" style="left: 23%" title="Gate 1"></span>
-          <span class="track-marker" style="left: 46%" title="Gate 2"></span>
-          <span class="track-marker" style="left: 68%" title="Gate 3"></span>
-          <span class="track-marker" style="left: 89%" title="Gate 4"></span>
-          <span class="track-crown-mark" title="Finish Crown">&#9813;</span>
+          <span id="track-crown-mark" class="track-crown-mark" title="Zielkrone">&#9813;</span>
+        </div>
+        <div class="hud-stamina-row">
+          <div id="stamina-pill" class="stamina-pill" title="Sprint-Ausdauer (Shift oder SPRINT halten)">
+            <span class="stamina-bolt" aria-hidden="true">&#9889;</span>
+            <div class="stamina-bar">
+              <div id="stamina-fill" class="stamina-fill" style="width: 100%"></div>
+            </div>
+            <span id="hud-stamina-pct" class="stamina-pct tabular-nums">100%</span>
+          </div>
+          <button
+            type="button"
+            id="hud-math-btn"
+            class="hud-math-btn"
+            title="Schnelle Mathe-Aufgabe für volle Sprint-Ausdauer (X)"
+          >
+            +&#9889; Mathe [X]
+          </button>
         </div>
       </div>
 
@@ -149,7 +176,7 @@
           <span id="hud-stars" class="tabular-nums">0</span>
         </div>
 
-        <div id="online-pill" class="hud-chip online-pill" title="Runners online" hidden>
+        <div id="online-pill" class="hud-chip online-pill" title="Läufer online" hidden>
           <span class="live-dot" aria-hidden="true"></span>
           <span id="online-count" class="tabular-nums">1</span>
         </div>
@@ -158,7 +185,7 @@
           type="button"
           id="hud-slap-btn"
           class="hud-icon-btn hud-slap-btn"
-          title="Slap nearby runner (F)"
+          title="Nahe Läufer &amp; Bots wegklatschen (F)"
         >
           <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
@@ -166,7 +193,7 @@
             <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" />
             <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
           </svg>
-          <span class="hud-btn-text">Slap [F]</span>
+          <span id="hud-slap-text" class="hud-btn-text">Klatsch [F]</span>
         </button>
 
         <button
@@ -174,13 +201,13 @@
           id="autorun-btn"
           class="hud-icon-btn"
           aria-pressed="false"
-          title="Toggle Auto-Run (R)"
+          title="Auto-Lauf umschalten (R)"
         >
           <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="13 17 18 12 13 7" />
             <polyline points="6 17 11 12 6 7" />
           </svg>
-          <span class="hud-btn-text">Auto</span>
+          <span id="autorun-text" class="hud-btn-text">Auto</span>
         </button>
 
         <button
@@ -188,8 +215,8 @@
           id="mute-btn"
           class="hud-icon-btn"
           aria-pressed="false"
-          aria-label="Toggle Sound"
-          title="Mute / Unmute (M)"
+          aria-label="Ton an / aus"
+          title="Ton an / aus (M)"
         >
           <svg id="mute-icon-on" class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -219,7 +246,7 @@
 
     <!-- MOBILE VIRTUAL JOYSTICK + JUMP BUTTON -->
     <div id="mobile-controls" class="mobile-controls" hidden>
-      <div id="walk-joystick" class="walk-joystick" aria-label="Runner movement joystick">
+      <div id="walk-joystick" class="walk-joystick" aria-label="Steuerungs-Joystick">
         <svg class="walk-joystick-svg" viewBox="-64 -64 128 128" fill="none" aria-hidden="true">
           <circle cx="0" cy="0" r="55" stroke="#161b18" stroke-opacity="0.16" stroke-width="1.4" />
           <polyline id="walk-joy-up" class="walk-joy-chevron" points="-7,-41 0,-49 7,-41" />
@@ -233,43 +260,61 @@
         </svg>
       </div>
 
-      <button type="button" id="mobile-slap-btn" class="mobile-slap-btn" aria-label="Slap nearby runner">
-        SLAP
+      <button type="button" id="mobile-math-btn" class="mobile-math-btn" aria-label="Ausdauer mit Mathe auffüllen">
+        +&#9889;
       </button>
 
-      <button type="button" id="mobile-jump-btn" class="mobile-jump-btn" aria-label="Jump">
-        JUMP
+      <button type="button" id="mobile-sprint-btn" class="mobile-sprint-btn" aria-label="Halten zum Sprinten">
+        SPRINT
+      </button>
+
+      <button type="button" id="mobile-slap-btn" class="mobile-slap-btn" aria-label="Läufer oder Bot wegklatschen">
+        KLATSCH
+      </button>
+
+      <button type="button" id="mobile-jump-btn" class="mobile-jump-btn" aria-label="Springen oder Doppelsprung">
+        SPRUNG
       </button>
     </div>
 
-    <!-- IN-RUN QUESTION GATE OVERLAY -->
-    <section id="question-overlay" class="modal-overlay" aria-label="Grammar Question Gate" hidden>
+    <!-- IN-RUN QUESTION GATE & MASTERY TRIAL OVERLAY -->
+    <section id="question-overlay" class="modal-overlay" aria-label="Grammatik-Tor" hidden>
       <div id="question-card" class="game-modal-card gr-shell"></div>
     </section>
 
+    <!-- STAMINA REFILL / TNT DEFUSAL MATH QUIZ OVERLAY -->
+    <section id="math-overlay" class="modal-overlay" aria-label="Mathe-Aufgabe" hidden>
+      <div id="math-card" class="game-modal-card gr-shell math-card"></div>
+    </section>
+
     <!-- PAUSE OVERLAY -->
-    <section id="pause-overlay" class="modal-overlay" aria-label="Paused" hidden>
+    <section id="pause-overlay" class="modal-overlay" aria-label="Pause" hidden>
       <div class="game-modal-card pause-card">
-        <div class="cl-eyebrow">Game Paused</div>
-        <h2 id="pause-level-title" class="cl-title">Level 1 &middot; Artikel-Tor</h2>
+        <div class="pause-head-row">
+          <div>
+            <div id="pause-eyebrow" class="cl-eyebrow">Spiel pausiert</div>
+            <h2 id="pause-level-title" class="cl-title">Level 1 &middot; Artikel-Tor</h2>
+          </div>
+          <div id="pause-lang-switch"></div>
+        </div>
         <div class="pause-actions">
-          <button type="button" id="resume-btn" class="cl-btn cl-btn-primary cl-btn-lg">Resume Run (Esc)</button>
-          <button type="button" id="pause-restart-btn" class="cl-btn cl-btn-secondary cl-btn-lg">Restart Course</button>
-          <button type="button" id="pause-avatar-btn" class="cl-btn cl-btn-secondary cl-btn-lg">Customize Runner</button>
-          <button type="button" id="pause-class-btn" class="cl-btn cl-btn-secondary cl-btn-lg">Classroom &amp; Roster</button>
-          <button type="button" id="pause-title-btn" class="cl-btn cl-btn-ghost cl-btn-lg">Level Select</button>
+          <button type="button" id="resume-btn" class="cl-btn cl-btn-primary cl-btn-lg">Weiterlaufen (Esc)</button>
+          <button type="button" id="pause-restart-btn" class="cl-btn cl-btn-secondary cl-btn-lg">Kurs neu starten</button>
+          <button type="button" id="pause-avatar-btn" class="cl-btn cl-btn-secondary cl-btn-lg">Läufer anpassen</button>
+          <button type="button" id="pause-class-btn" class="cl-btn cl-btn-secondary cl-btn-lg">Klasse &amp; Teilnehmer</button>
+          <button type="button" id="pause-title-btn" class="cl-btn cl-btn-ghost cl-btn-lg">Level-Auswahl</button>
         </div>
       </div>
     </section>
 
-    <!-- RESULTS (VICTORY / RETRY) OVERLAY -->
-    <section id="results-overlay" class="modal-overlay" aria-label="Level Results" hidden>
+    <!-- RESULTS (VICTORY / RETRY & MISTAKE REVIEW) OVERLAY -->
+    <section id="results-overlay" class="modal-overlay" aria-label="Ergebnisse" hidden>
       <div id="results-card" class="game-modal-card results-card"></div>
     </section>
 
     <!-- Preserved Classroom Host/Join & Character Builder Dialogs -->
-    <dialog id="avatar-dialog" class="avatar-dialog" closedby="any" aria-label="Character customizer"></dialog>
-    <dialog id="classroom-dialog" class="classroom-dialog" closedby="any" aria-label="Classroom join and host"></dialog>
+    <dialog id="avatar-dialog" class="avatar-dialog" closedby="any" aria-label="Läufer anpassen"></dialog>
+    <dialog id="classroom-dialog" class="classroom-dialog" closedby="any" aria-label="Klasse beitreten oder erstellen"></dialog>
 
     <script type="module" src="/client/app.js"></script>
   </body>
