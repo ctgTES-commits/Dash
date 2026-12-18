@@ -14,12 +14,17 @@ import { t } from "../i18n.js";
 import { PALETTE, Vox, buildVoxelMesh } from "./vox.js";
 import {
   buildRunnerCourse,
+  evaluateChoiceWallCollisions,
   evaluateCourseGates,
   evaluateEnemyCollisions,
   evaluateObstacleCollisions,
+  evaluateWordSwitchStep,
+  getActiveClimbZone,
   getEnemyStateAt,
   getPendulumHammerPos,
+  getPistonStateAt,
   getPlatformTransformAt,
+  getSeesawAngle,
   getSpinnerAngle,
   sampleCourseSurfaceAt,
   sampleCourseTrackProgress,
@@ -69,6 +74,16 @@ function localToWorldXZ(lx, lz, cx, cz, yaw) {
   return {
     wx: cx + lx * c + lz * s,
     wz: cz - lx * s + lz * c,
+  };
+}
+
+function forwardVec(yaw = 0) {
+  const y = yaw || 0;
+  return {
+    fx: -Math.sin(y),
+    fz: -Math.cos(y),
+    rx: Math.cos(y),
+    rz: -Math.sin(y),
   };
 }
 
@@ -138,6 +153,67 @@ function createBannerTexture(label, subLabel, bgHex = "#161b18", accentHex = "#f
   ctx.fillStyle = "#ffffff";
   ctx.font = "800 50px -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
   ctx.fillText(label, 256, 108);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createWideSignTexture(mainText, subText, bgHex = "#15201c", accentHex = "#f4c44e") {
+  const c = document.createElement("canvas");
+  c.width = 1024;
+  c.height = 256;
+  const ctx = c.getContext("2d");
+
+  ctx.fillStyle = bgHex;
+  ctx.fillRect(0, 0, 1024, 256);
+
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 14;
+  ctx.strokeRect(10, 10, 1004, 236);
+
+  ctx.fillStyle = accentHex;
+  ctx.font = "800 36px -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(subText, 512, 62);
+
+  ctx.fillStyle = "#ffffff";
+  const safeMain = String(mainText || "");
+  const fontSize = safeMain.length > 42 ? 42 : safeMain.length > 30 ? 50 : 58;
+  ctx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif`;
+  ctx.fillText(safeMain, 512, 160);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createPanelWordTexture(wordText, bgHex = "#2563eb", borderHex = "#ffffff") {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 384;
+  const ctx = c.getContext("2d");
+
+  ctx.fillStyle = bgHex;
+  ctx.fillRect(0, 0, 512, 384);
+
+  ctx.strokeStyle = borderHex;
+  ctx.lineWidth = 18;
+  ctx.strokeRect(14, 14, 484, 356);
+
+  ctx.fillStyle = "rgba(15, 22, 18, 0.24)";
+  ctx.fillRect(36, 118, 440, 148);
+
+  ctx.fillStyle = "#ffffff";
+  const label = String(wordText || "");
+  const fontSize = label.length > 14 ? 54 : label.length > 9 ? 68 : 84;
+  ctx.font = `900 ${fontSize}px -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, 256, 192);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -351,9 +427,13 @@ export function createRunnerEngine(canvas, callbacks = {}) {
   let currentCourse = null;
   let movingPlatformMeshes = [];
   let crumblingPlatformNodes = [];
+  let seesawPlatformMeshes = [];
+  let conveyorPlatformMeshes = [];
+  let bridgeSegmentNodes = [];
   let collapsedPlatformIds = new Set();
   let spinnerObjects = [];
   let pendulumObjects = [];
+  let pistonObjects = [];
   let bumperObjects = [];
   let enemyNodes = [];
   let defeatedEnemyIds = new Set();
@@ -361,6 +441,8 @@ export function createRunnerEngine(canvas, callbacks = {}) {
   let tntCrateNodes = [];
   let vocabOrbNodes = [];
   let gateObjects = [];
+  let choiceWallNodes = [];
+  let wordSwitchNodes = [];
   let boostPadObjects = [];
   let jumpPadObjects = [];
   let finishLockBarrier = null;
@@ -369,7 +451,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
   let scenicPropBalloons = [];
 
   // Runtime Game State
-  let gameState = "title"; // "title" | "playing" | "question" | "paused" | "gameover"
+  let gameState = "title"; // "title" | "playing" | "question" | "math" | "paused" | "gameover"
   let currentLevel = 1;
   let autoRun = false;
   let mobileSprintHeld = false;
@@ -379,8 +461,17 @@ export function createRunnerEngine(canvas, callbacks = {}) {
   let starsCollected = 0;
   let bonusScore = 0;
   let answeredTaskIds = new Set();
+  let bridgeStepsByTask = new Map();
+  let lockedSwitchPlateIds = new Set();
+  let choiceWallMissedTasks = new Set();
+  let wordBridgeMissedTasks = new Set();
+  let lastSteppedPlateId = null;
+  let wordBridgeCooldown = 0;
+  let reportedApproachKey = "";
   let collectedStarIds = new Set();
   let masteryPendingCount = 0;
+  let tntFocusCrateId = null;
+  let tntBlastFlight = { active: false, timer: 0, crateId: null };
 
   // Checkpoint / Respawn state
   let checkpointPos = { x: 0, y: 0, z: 0, yaw: 0 };
@@ -418,6 +509,8 @@ export function createRunnerEngine(canvas, callbacks = {}) {
   let hitstopTimer = 0;
   let shakeTrauma = 0;
   let activeGateIndex = null;
+  let activeClimbZone = null;
+  let reportedClimbZoneId = null;
   let finishReachedSent = false;
 
   // Input & Camera State
@@ -463,7 +556,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       const slopeLen = Math.hypot(p.length, rise);
       const slopeAngle = Math.atan2(rise, p.length);
 
-      const deckGeo = new THREE.BoxGeometry(p.width - 0.5, p.thickness, slopeLen);
+      const deckGeo = new THREE.BoxGeometry(Math.max(1.2, p.width - 0.96), p.thickness, Math.max(0.8, slopeLen - 0.04));
       const deckMat = createOwnedMaterial({ color: theme.trackMain, roughness: 0.72, metalness: 0.05 });
       const deck = new THREE.Mesh(deckGeo, deckMat);
       deck.position.set(0, (yStart + yEnd) * 0.5 - p.thickness * 0.5, 0);
@@ -472,11 +565,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       deck.receiveShadow = !isSoftwareGl;
       grp.add(deck);
 
-      const curbGeo = new THREE.BoxGeometry(0.45, p.thickness + 0.32, slopeLen);
+      const curbGeo = new THREE.BoxGeometry(0.46, p.thickness + 0.24, Math.max(0.8, slopeLen - 0.08));
       const curbMat = createOwnedMaterial({ color: theme.trackTrim, roughness: 0.6, metalness: 0.08 });
       for (const side of [-1, 1]) {
         const curb = new THREE.Mesh(curbGeo, curbMat);
-        curb.position.set(side * (p.width * 0.5 - 0.22), (yStart + yEnd) * 0.5 - p.thickness * 0.5 + 0.14, 0);
+        curb.position.set(side * (p.width * 0.5 - 0.23), (yStart + yEnd) * 0.5 - p.thickness * 0.5 + 0.1, 0);
         curb.rotation.x = slopeAngle;
         curb.castShadow = !isSoftwareGl;
         curb.receiveShadow = !isSoftwareGl;
@@ -491,7 +584,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         const t = (halfL - zOff) / Math.max(0.01, p.length);
         const sy = yStart + (yEnd - yStart) * t;
         const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-        stripe.position.set(0, sy + 0.03, zOff);
+        stripe.position.set(0, sy + 0.035, zOff);
         stripe.rotation.x = slopeAngle;
         grp.add(stripe);
       }
@@ -499,6 +592,195 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       grp.position.set(p.x, 0, p.z);
       grp.rotation.y = p.yaw || 0;
       return grp;
+    }
+
+    if (p.kind === "ice") {
+      const grp = new THREE.Group();
+      grp.position.set(p.x, p.y - 0.004, p.z);
+      grp.rotation.y = p.yaw || 0;
+      const deckMat = createOwnedMaterial({
+        color: new THREE.Color("#9fe7ff"),
+        roughness: 0.1,
+        metalness: 0.18,
+      });
+      const deck = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.max(1.2, p.width - 0.96), p.thickness, Math.max(0.8, p.length - 0.06)),
+        deckMat,
+      );
+      deck.position.set(0, -p.thickness * 0.5, 0);
+      deck.castShadow = !isSoftwareGl;
+      deck.receiveShadow = !isSoftwareGl;
+      grp.add(deck);
+
+      const frostMat = createOwnedMaterial({
+        color: new THREE.Color("#ffffff"),
+        roughness: 0.25,
+        metalness: 0.05,
+        emissive: new THREE.Color("#7dd3fc"),
+        emissiveIntensity: 0.25,
+      });
+      for (const side of [-1, 1]) {
+        const curb = new THREE.Mesh(
+          new THREE.BoxGeometry(0.44, p.thickness + 0.18, Math.max(0.8, p.length - 0.08)),
+          frostMat,
+        );
+        curb.position.set(side * (p.width * 0.5 - 0.23), -p.thickness * 0.5 + 0.08, 0);
+        grp.add(curb);
+      }
+      for (let zOff = -p.length * 0.35; zOff <= p.length * 0.35; zOff += 4.2) {
+        const gleam = new THREE.Mesh(new THREE.BoxGeometry(p.width * 0.65, 0.04, 0.45), frostMat);
+        gleam.position.set(0, 0.025, zOff);
+        gleam.rotation.y = 0.25;
+        grp.add(gleam);
+      }
+      return grp;
+    }
+
+    if (p.kind === "conveyor") {
+      const grp = new THREE.Group();
+      grp.position.set(p.x, p.y - 0.004, p.z);
+      grp.rotation.y = p.yaw || 0;
+      const dirSign = (p.conveyorSpeed || 0) >= 0 ? 1 : -1;
+
+      const baseMat = createOwnedMaterial({ color: "#1e293b", roughness: 0.75, metalness: 0.12 });
+      const baseMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.max(1.2, p.width - 1.0), p.thickness, Math.max(0.8, p.length - 0.06)),
+        baseMat,
+      );
+      baseMesh.position.set(0, -p.thickness * 0.5, 0);
+      baseMesh.castShadow = !isSoftwareGl;
+      baseMesh.receiveShadow = !isSoftwareGl;
+      grp.add(baseMesh);
+
+      const trimColor = dirSign > 0 ? "#22c55e" : "#f97316";
+      const railMat = createOwnedMaterial({ color: trimColor, roughness: 0.45, metalness: 0.1 });
+      for (const side of [-1, 1]) {
+        const rail = new THREE.Mesh(
+          new THREE.BoxGeometry(0.46, p.thickness + 0.18, Math.max(0.8, p.length - 0.08)),
+          railMat,
+        );
+        rail.position.set(side * (p.width * 0.5 - 0.24), -p.thickness * 0.5 + 0.08, 0);
+        grp.add(rail);
+      }
+
+      const chevMat = createOwnedMaterial({
+        color: dirSign > 0 ? "#5ef28c" : "#fb923c",
+        emissive: new THREE.Color(dirSign > 0 ? "#22c55e" : "#f97316"),
+        emissiveIntensity: 0.55,
+        roughness: 0.35,
+      });
+      const chevrons = [];
+      const count = 6;
+      for (let i = 0; i < count; i++) {
+        const barGrp = new THREE.Group();
+        const wSpan = p.width * 0.32;
+        const leftBar = new THREE.Mesh(new THREE.BoxGeometry(wSpan, 0.08, 0.38), chevMat);
+        leftBar.position.set(-wSpan * 0.42, 0.045, dirSign > 0 ? 0.36 : -0.36);
+        leftBar.rotation.y = dirSign > 0 ? -0.45 : 0.45;
+        const rightBar = new THREE.Mesh(new THREE.BoxGeometry(wSpan, 0.08, 0.38), chevMat);
+        rightBar.position.set(wSpan * 0.42, 0.045, dirSign > 0 ? 0.36 : -0.36);
+        rightBar.rotation.y = dirSign > 0 ? 0.45 : -0.45;
+        barGrp.add(leftBar, rightBar);
+        grp.add(barGrp);
+        chevrons.push(barGrp);
+      }
+      conveyorPlatformMeshes.push({ grp, chevrons, platform: p });
+      return grp;
+    }
+
+    if (p.kind === "seesaw") {
+      const grp = new THREE.Group();
+      grp.position.set(p.x, p.y, p.z);
+      grp.rotation.y = p.yaw || 0;
+
+      const axleMat = createOwnedMaterial({ color: "#1e293b", roughness: 0.45, metalness: 0.35 });
+      const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, p.length + 0.5, 10), axleMat);
+      axle.rotation.x = Math.PI * 0.5;
+      axle.position.set(0, -p.thickness * 0.92, 0);
+      grp.add(axle);
+
+      const deckPivot = new THREE.Group();
+      const plankMat = createOwnedMaterial({
+        color: new THREE.Color("#9fe7ff"),
+        roughness: 0.1,
+        metalness: 0.16,
+      });
+      const plank = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.max(1.4, p.width - 1.0), p.thickness * 0.64, Math.max(0.8, p.length - 0.06)),
+        plankMat,
+      );
+      plank.position.set(0, -p.thickness * 0.32, 0);
+      plank.castShadow = !isSoftwareGl;
+      plank.receiveShadow = !isSoftwareGl;
+      deckPivot.add(plank);
+
+      const edgeMat = createOwnedMaterial({
+        color: new THREE.Color("#e0f2fe"),
+        emissive: new THREE.Color("#38bdf8"),
+        emissiveIntensity: 0.35,
+        roughness: 0.25,
+      });
+      for (const side of [-1, 1]) {
+        const edge = new THREE.Mesh(
+          new THREE.BoxGeometry(0.46, p.thickness * 0.78, Math.max(0.8, p.length - 0.08)),
+          edgeMat,
+        );
+        edge.position.set(side * (p.width * 0.5 - 0.24), -p.thickness * 0.32, 0);
+        deckPivot.add(edge);
+      }
+      const midLine = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.05, Math.max(0.6, p.length - 0.5)), axleMat);
+      midLine.position.set(0, 0.03, 0);
+      deckPivot.add(midLine);
+
+      for (let zOff = -p.length * 0.32; zOff <= p.length * 0.32; zOff += 3.6) {
+        const frost = new THREE.Mesh(new THREE.BoxGeometry(p.width * 0.44, 0.04, 0.36), edgeMat);
+        frost.position.set(0, 0.025, zOff);
+        deckPivot.add(frost);
+      }
+
+      grp.add(deckPivot);
+      seesawPlatformMeshes.push({ mesh: deckPivot, platform: p });
+      return grp;
+    }
+
+    if (p.kind === "hex") {
+      const hr = p.hexRadius || p.width * 0.5;
+      const hexGeo = new THREE.CylinderGeometry(hr * 0.96, hr * 0.9, p.thickness, 6);
+      const hexColors = ["#f43f5e", "#f59e0b", "#06b6d4", "#8b5cf6"];
+      const cIdx = Math.abs(Math.round(p.x + p.z)) % hexColors.length;
+      const hexMat = createOwnedMaterial({
+        color: new THREE.Color(hexColors[cIdx]),
+        roughness: 0.42,
+        metalness: 0.1,
+      });
+      const mesh = new THREE.Mesh(hexGeo, hexMat);
+      mesh.position.set(p.x, p.y - p.thickness * 0.5, p.z);
+      mesh.rotation.y = (p.yaw || 0) + Math.PI / 6;
+      mesh.castShadow = !isSoftwareGl;
+      mesh.receiveShadow = !isSoftwareGl;
+      return mesh;
+    }
+
+    if (p.kind === "bridge_segment") {
+      const segMat = createOwnedMaterial({
+        color: new THREE.Color("#22c55e"),
+        emissive: new THREE.Color("#16a34a"),
+        emissiveIntensity: 0.45,
+        roughness: 0.35,
+      });
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(p.width, p.thickness, p.length), segMat);
+      mesh.position.set(p.x, p.y - p.thickness * 0.5, p.z);
+      mesh.rotation.y = p.yaw || 0;
+      mesh.visible = false;
+      mesh.castShadow = !isSoftwareGl;
+      mesh.receiveShadow = !isSoftwareGl;
+      bridgeSegmentNodes.push({
+        mesh,
+        platform: p,
+        taskId: p.taskId || "",
+        stepIndex: p.bridgeStepIndex ?? 0,
+      });
+      return mesh;
     }
 
     const vox = new Vox(100 + p.id.length * 17);
@@ -554,7 +836,19 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       castShadow: !isSoftwareGl,
       receiveShadow: !isSoftwareGl,
     });
-    mesh.position.set(p.x, p.y, p.z);
+    const actualW = vxHalfW * 2 * unit;
+    const actualL = vxHalfL * 2 * unit;
+    mesh.scale.set(
+      Math.max(0.4, (p.width - 0.04) / Math.max(0.5, actualW)),
+      1,
+      Math.max(0.4, (p.length - 0.06) / Math.max(0.5, actualL)),
+    );
+    const yTieBreak = p.id.includes("corner")
+      ? -0.016
+      : p.kind === "checkpoint"
+        ? 0.008
+        : -0.006;
+    mesh.position.set(p.x, p.y + yTieBreak, p.z);
     mesh.rotation.y = p.yaw || 0;
     return mesh;
   }
@@ -564,7 +858,15 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     grp.position.set(enemy.x, enemy.y, enemy.z);
 
     const bodyPivot = new THREE.Group();
-    const vox = new Vox(enemy.kind === "charger_beetle" ? 731 : 719);
+    const seed =
+      enemy.kind === "charger_beetle"
+        ? 731
+        : enemy.kind === "hopper_slime"
+          ? 743
+          : enemy.kind === "roller_golem"
+            ? 757
+            : 719;
+    const vox = new Vox(seed);
 
     if (enemy.kind === "charger_beetle") {
       // Armored spiky beetle shell + glowing visor + front horn
@@ -573,13 +875,30 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       vox.box(-2, 2, -4, 2, 3, -3, "charcoal");
       vox.put(-1, 2, -4, "#ffeb3b", 0.9);
       vox.put(1, 2, -4, "#ffeb3b", 0.9);
-      // Horn pointing -Z
       vox.box(0, 3, -5, 0, 5, -4, "gold", 0.4);
-      // Stubby legs
       vox.box(-3, 0, -2, -2, 1, -1, "charcoal");
       vox.box(2, 0, -2, 3, 1, -1, "charcoal");
       vox.box(-3, 0, 1, -2, 1, 2, "charcoal");
       vox.box(2, 0, 1, 3, 1, 2, "charcoal");
+    } else if (enemy.kind === "hopper_slime") {
+      // Neon-green bouncy frog-slime with glowing lime core & big eyes
+      vox.roundedBox(-3, 0, -3, 3, 4, 3, 1.0, "#16a34a");
+      vox.box(-2, 1, -2, 2, 3, 2, "#4ade80", 0.35);
+      vox.box(-2, 4, -3, -1, 5, -2, "white");
+      vox.box(1, 4, -3, 2, 5, -2, "white");
+      vox.put(-2, 4, -3, "charcoal");
+      vox.put(2, 4, -3, "charcoal");
+      vox.box(-1, 1, -3, 1, 2, -3, "#fb7185");
+    } else if (enemy.kind === "roller_golem") {
+      // Spiked dark-slate & lava-orange rolling boulder golem
+      vox.roundedBox(-3, 1, -3, 3, 7, 3, 1.5, "#334155");
+      vox.box(-3, 3, -3, 3, 5, 3, "#f97316", 0.55);
+      vox.box(0, 7, 0, 0, 8, 0, "gold", 0.5);
+      vox.box(0, 0, 0, 0, 1, 0, "gold", 0.5);
+      vox.box(-4, 3, 0, -3, 4, 0, "gold", 0.5);
+      vox.box(3, 3, 0, 4, 4, 0, "gold", 0.5);
+      vox.put(-1, 5, -3, "#fef08a", 0.95);
+      vox.put(1, 5, -3, "#fef08a", 0.95);
     } else {
       // Patrol Bot: Crash-style blocky chomper robot with bouncy top spikes
       vox.box(-2, 0, -2, -1, 1, 0, "charcoal");
@@ -588,16 +907,19 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       vox.box(-2, 3, -3, 2, 4, -2, "charcoal");
       vox.put(-1, 3, -3, "#ffe066", 0.95);
       vox.put(1, 3, -3, "#ffe066", 0.95);
-      // Top warning spike / horn
       vox.box(-1, 5, -1, 1, 6, 1, "amber", 0.4);
       vox.put(0, 7, 0, "gold", 0.5);
     }
 
     const mesh = buildVoxelMesh(vox, {
-      scale: 0.23,
+      scale: enemy.kind === "roller_golem" ? 0.25 : 0.23,
       castShadow: !isSoftwareGl,
       receiveShadow: !isSoftwareGl,
     });
+    if (enemy.kind === "roller_golem") {
+      mesh.position.y = -0.9;
+      bodyPivot.position.y = 0.9;
+    }
     bodyPivot.add(mesh);
     grp.add(bodyPivot);
 
@@ -656,9 +978,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     const grp = new THREE.Group();
     grp.position.set(obs.x, obs.y, obs.z);
     grp.rotation.y = obs.yaw || 0;
-    const pivotH = obs.pivotHeight || 5.0;
-    const armLen = obs.armLength || 4.0;
-    const span = Math.min(5.2, armLen + 0.8);
+    const pivotH = obs.pivotHeight || 6.75;
+    const armLen = obs.armLength || 4.9;
+    const swingAmp = obs.swingAmp || 0.96;
+    const rad = obs.hammerRadius || 1.25;
+    const span = Math.max(6.4, armLen * Math.sin(swingAmp) + rad + 1.15);
 
     // Support gantry frame
     const frameVox = new Vox(303);
@@ -707,7 +1031,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
   function buildBumperNode(obs, theme) {
     const grp = new THREE.Group();
     grp.position.set(obs.x, obs.y, obs.z);
-    const radCells = Math.max(2, Math.round((obs.radius || 1.0) / 0.25));
+    const radCells = Math.max(2, Math.round((obs.radius || 1.45) / 0.25));
     const vox = new Vox(404);
     vox.cylinderAxis("y", 0, 0, 0, 2, radCells * 0.85, "charcoal");
     vox.cylinderAxis("y", 0, 0, 2, 5, radCells, theme.hazardColor);
@@ -720,6 +1044,50 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     });
     grp.add(mesh);
     return { grp, obs, popTimer: 0 };
+  }
+
+  function buildPistonNode(obs, theme) {
+    const grp = new THREE.Group();
+    grp.position.set(obs.x, obs.y, obs.z);
+    grp.rotation.y = obs.yaw || 0;
+
+    const side = obs.side === 1 ? 1 : -1;
+    const restLat = side * (obs.restOffset ?? 7.4);
+    const h = obs.height ?? 2.4;
+
+    // Anchor housing pylon at track edge
+    const housingMat = createOwnedMaterial({ color: "#1e293b", roughness: 0.5, metalness: 0.25 });
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(1.5, h + 1.1, (obs.length ?? 3.0) + 0.4), housingMat);
+    housing.position.set(restLat + side * 0.55, (h + 1.1) * 0.5, 0);
+    housing.castShadow = !isSoftwareGl;
+    grp.add(housing);
+
+    // Chrome telescoping rod
+    const rodMat = createOwnedMaterial({ color: "#cbd5e1", roughness: 0.25, metalness: 0.65 });
+    const rodMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 1.0, 10), rodMat);
+    rodMesh.rotation.z = Math.PI * 0.5;
+    rodMesh.position.set(restLat, h * 0.5, 0);
+    grp.add(rodMesh);
+
+    // Oversized boxing-glove / bumper wall punch head
+    const headGroup = new THREE.Group();
+    const punchMat = createOwnedMaterial({
+      color: new THREE.Color("#ef4444"),
+      emissive: new THREE.Color("#b91c1c"),
+      emissiveIntensity: 0.28,
+      roughness: 0.38,
+    });
+    const padMat = createOwnedMaterial({ color: theme.accentColor, roughness: 0.35 });
+    const headBox = new THREE.Mesh(new THREE.BoxGeometry(obs.width ?? 2.6, h, obs.length ?? 3.0), punchMat);
+    headBox.castShadow = !isSoftwareGl;
+    headBox.receiveShadow = !isSoftwareGl;
+    const cuff = new THREE.Mesh(new THREE.BoxGeometry(0.45, h * 0.86, (obs.length ?? 3.0) * 0.9), padMat);
+    cuff.position.set(-side * ((obs.width ?? 2.6) * 0.42), 0, 0);
+    headGroup.add(headBox, cuff);
+    headGroup.position.set(restLat, h * 0.5, 0);
+    grp.add(headGroup);
+
+    return { grp, rodMesh, headGroup, obs };
   }
 
   function buildBoostPadNode(obs) {
@@ -809,14 +1177,15 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     grp.position.set(crate.x, crate.y, crate.z);
     grp.rotation.y = crate.yaw || 0;
 
-    // Iconic red/cream Crash-inspired TNT crate
+    // Larger red/cream Crash-inspired TNT crate for easy reading & side+top trigger
+    const scaleFactor = (crate.size || 1.75) / 1.4;
     const vox = new Vox(666);
     vox.box(-3, 0, -3, 3, 5, 3, "#c62828");
     vox.box(-3, 2, -3, 3, 3, 3, "cream");
     vox.box(-2, 5, -2, 2, 5, 2, "amber", 0.45);
     vox.box(-1, 5, -1, 1, 6, 1, "charcoal");
     const bodyMesh = buildVoxelMesh(vox, {
-      scale: 0.22,
+      scale: 0.22 * scaleFactor,
       castShadow: !isSoftwareGl,
       receiveShadow: !isSoftwareGl,
     });
@@ -831,10 +1200,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       emissiveIntensity: 0.28,
       roughness: 0.45,
     });
-    const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 0.56), tntSignMat);
-    frontSign.position.set(0, 0.56, 0.68);
-    const backSign = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 0.56), tntSignMat);
-    backSign.position.set(0, 0.56, -0.68);
+    const signZ = 0.68 * scaleFactor;
+    const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(1.18 * scaleFactor, 0.56 * scaleFactor), tntSignMat);
+    frontSign.position.set(0, 0.56 * scaleFactor, signZ);
+    const backSign = new THREE.Mesh(new THREE.PlaneGeometry(1.18 * scaleFactor, 0.56 * scaleFactor), tntSignMat);
+    backSign.position.set(0, 0.56 * scaleFactor, -signZ);
     backSign.rotation.y = Math.PI;
     grp.add(frontSign, backSign);
 
@@ -844,8 +1214,8 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       emissiveIntensity: 1.25,
       roughness: 0.2,
     });
-    const sparkMesh = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.24), sparkMat);
-    sparkMesh.position.set(0, 1.38, 0);
+    const sparkMesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, 0.28), sparkMat);
+    sparkMesh.position.set(0, 1.42 * scaleFactor, 0);
     grp.add(sparkMesh);
 
     return {
@@ -904,11 +1274,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     // Twin pillars
     for (const side of [-1, 1]) {
       const px = side * pillarOffsetCells;
-      frameVox.box(px - 2, 0, -2, px + 2, 18, 2, theme.trackTrim);
-      frameVox.box(px - 2, 18, -2, px + 2, 21, 2, "gold", 0.35);
+      frameVox.box(px - 2, 0, -2, px + 2, 20, 2, theme.trackTrim);
+      frameVox.box(px - 2, 20, -2, px + 2, 23, 2, "gold", 0.35);
     }
     // Overhead crossbar
-    frameVox.box(-pillarOffsetCells - 2, 18, -1, pillarOffsetCells + 2, 20, 1, "charcoal");
+    frameVox.box(-pillarOffsetCells - 2, 20, -1, pillarOffsetCells + 2, 22, 1, "charcoal");
     const frameMesh = buildVoxelMesh(frameVox, {
       scale: 0.25,
       castShadow: !isSoftwareGl,
@@ -932,11 +1302,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       emissiveMap: signTex,
       emissiveIntensity: 0.32,
     });
-    const signMesh = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.55, 0.28), signMat);
-    signMesh.position.set(0, 4.95, 0.28);
+    const signMesh = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.85, 0.32), signMat);
+    signMesh.position.set(0, 5.65, 0.3);
     grp.add(signMesh);
 
-    // Translucent barrier energy bars (shatter when answered!)
+    // Translucent barrier energy bars (hidden for choice_wall because the colored door panels ARE the barrier!)
     const barrierGroup = new THREE.Group();
     const barMat = createOwnedMaterial({
       color: new THREE.Color("#ff7b3b"),
@@ -946,11 +1316,14 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       opacity: 0.78,
       roughness: 0.2,
     });
-    const barGeo = new THREE.BoxGeometry(gate.width - 1.0, 0.38, 0.34);
-    for (const by of [0.85, 1.75, 2.65]) {
+    const barGeo = new THREE.BoxGeometry(gate.width - 1.2, 0.42, 0.36);
+    for (const by of [0.95, 1.95, 2.95]) {
       const bar = new THREE.Mesh(barGeo, barMat);
       bar.position.set(0, by, 0);
       barrierGroup.add(bar);
+    }
+    if (gate.interactionMode === "choice_wall") {
+      barrierGroup.visible = false;
     }
     grp.add(barrierGroup);
 
@@ -962,6 +1335,106 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       signMat,
       unlocked: false,
     };
+  }
+
+  function buildChoiceWallNode(wall, theme) {
+    const grp = new THREE.Group();
+    grp.position.set(wall.x, wall.y, wall.z);
+    grp.rotation.y = wall.yaw || 0;
+
+    // Wide high overhead German prompt board above the colored doors
+    const signTex = createWideSignTexture(wall.promptDe, t("signChoiceWallSub"), "#141d1a", theme.accentColor);
+    signTex.userData.ownedByCourse = true;
+    const signMat = createOwnedMaterial({
+      map: signTex,
+      emissive: new THREE.Color("#ffffff"),
+      emissiveMap: signTex,
+      emissiveIntensity: 0.38,
+      roughness: 0.35,
+    });
+    const signMesh = new THREE.Mesh(new THREE.BoxGeometry(Math.min(wall.totalWidth, 13.8), 2.4, 0.32), signMat);
+    signMesh.position.set(0, wall.height + 3.65, 0.35);
+    grp.add(signMesh);
+
+    const panels = [];
+    for (const p of wall.panels) {
+      const panelTex = createPanelWordTexture(p.optionText, p.colorHex, "#ffffff");
+      panelTex.userData.ownedByCourse = true;
+      const mat = createOwnedMaterial({
+        map: panelTex,
+        emissive: new THREE.Color("#000000"),
+        roughness: 0.42,
+        metalness: 0.08,
+      });
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(p.width - 0.14, wall.height - 0.2, 0.56), mat);
+      mesh.position.set(p.localX, (wall.height - 0.2) * 0.5 + 0.06, 0);
+      mesh.castShadow = !isSoftwareGl;
+      mesh.receiveShadow = !isSoftwareGl;
+      grp.add(mesh);
+      panels.push({ mesh, mat, panel: p, baseColor: p.colorHex, flashTimer: 0 });
+    }
+
+    return { grp, wall, signMat, panels, shattered: false };
+  }
+
+  function buildWordSwitchNode(ws, theme) {
+    const grp = new THREE.Group();
+
+    // Overhead prompt sign at the courtyard entrance
+    const signTex = createWideSignTexture(ws.promptDe, t("signSentenceBridgeSub"), "#141d1a", "#5ef28c");
+    signTex.userData.ownedByCourse = true;
+    const signMat = createOwnedMaterial({
+      map: signTex,
+      emissive: new THREE.Color("#ffffff"),
+      emissiveMap: signTex,
+      emissiveIntensity: 0.38,
+      roughness: 0.35,
+    });
+    const signPos = new THREE.Group();
+    signPos.position.set(ws.courtyardX, ws.courtyardY, ws.courtyardZ);
+    signPos.rotation.y = ws.yaw || 0;
+    const postMat = createOwnedMaterial({ color: theme.trackTrim, roughness: 0.6 });
+    for (const sx of [-5.8, 5.8]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.55, 6.2, 0.55), postMat);
+      post.position.set(sx, 3.1, -6.2);
+      signPos.add(post);
+    }
+    const board = new THREE.Mesh(new THREE.BoxGeometry(12.6, 2.35, 0.34), signMat);
+    board.position.set(0, 5.8, -6.2);
+    signPos.add(board);
+    grp.add(signPos);
+
+    const plates = [];
+    for (const pl of ws.plates) {
+      const pGrp = new THREE.Group();
+      pGrp.position.set(pl.x, pl.y + 0.04, pl.z);
+      pGrp.rotation.y = pl.yaw || 0;
+
+      const baseMat = createOwnedMaterial({ color: "#1e293b", roughness: 0.65 });
+      const baseMesh = new THREE.Mesh(new THREE.BoxGeometry(pl.width + 0.32, 0.16, pl.length + 0.32), baseMat);
+      pGrp.add(baseMesh);
+
+      const topTex = createPanelWordTexture(pl.word, "#1e3a8a", "#93c5fd");
+      topTex.userData.ownedByCourse = true;
+      const topMat = createOwnedMaterial({
+        map: topTex,
+        emissive: new THREE.Color("#1d4ed8"),
+        emissiveIntensity: 0.25,
+        roughness: 0.35,
+      });
+      const topMesh = new THREE.Mesh(new THREE.BoxGeometry(pl.width, 0.18, pl.length), topMat);
+      topMesh.position.y = 0.08;
+      // Rotate top texture face so horizontal word reads upright along player forward (-Z)
+      const facePlane = new THREE.Mesh(new THREE.PlaneGeometry(pl.width - 0.12, pl.length - 0.12), topMat);
+      facePlane.rotation.x = -Math.PI / 2;
+      facePlane.position.y = 0.18;
+      pGrp.add(topMesh, facePlane);
+
+      grp.add(pGrp);
+      plates.push({ grp: pGrp, topMat, topMesh, plate: pl, flashTimer: 0, locked: false });
+    }
+
+    return { grp, ws, signMat, plates };
   }
 
   function buildFinishArchNode(course) {
@@ -1113,6 +1586,54 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     return grp;
   }
 
+  function buildClimbBackdropNode(zone, theme) {
+    const grp = new THREE.Group();
+    grp.position.set(zone.x, 0, zone.z);
+    grp.rotation.y = zone.yaw || 0;
+
+    const wallW = zone.length + 10;
+    const wallH = (zone.yTop - zone.yBase) + 11.5;
+    const wallY = zone.yBase - 3.5 + wallH * 0.5;
+    const backX = -zone.corridorWidth * 0.5 - 1.5;
+
+    const wallMat = createOwnedMaterial({ color: "#273449", roughness: 0.78, metalness: 0.08 });
+    const trimMat = createOwnedMaterial({ color: theme.trackTrim, roughness: 0.6, metalness: 0.12 });
+    const arrowMat = createOwnedMaterial({
+      color: new THREE.Color("#5ce6db"),
+      emissive: new THREE.Color("#22d3ee"),
+      emissiveIntensity: 0.68,
+      roughness: 0.3,
+    });
+
+    const backdrop = new THREE.Mesh(new THREE.BoxGeometry(1.1, wallH, wallW), wallMat);
+    backdrop.position.set(backX, wallY, 0);
+    backdrop.receiveShadow = !isSoftwareGl;
+    grp.add(backdrop);
+
+    // Architectural stone pillars & glowing climb chevrons so 2D vertical ascent feels heroic
+    for (let zOff = -wallW * 0.44; zOff <= wallW * 0.44; zOff += 7.5) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.45, wallH + 0.6, 1.35), trimMat);
+      pillar.position.set(backX + 0.25, wallY, zOff);
+      grp.add(pillar);
+
+      for (let yOff = zone.yBase + 2.5; yOff <= zone.yTop + 2.0; yOff += 5.0) {
+        const lBar = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.15, 0.32), arrowMat);
+        lBar.position.set(backX + 0.68, yOff, zOff - 0.34);
+        lBar.rotation.x = 0.55;
+        const rBar = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.15, 0.32), arrowMat);
+        rBar.position.set(backX + 0.68, yOff, zOff + 0.34);
+        rBar.rotation.x = -0.55;
+        grp.add(lBar, rBar);
+      }
+    }
+
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.9, wallW + 0.6), trimMat);
+    cap.position.set(backX + 0.15, zone.yTop + 7.8, 0);
+    grp.add(cap);
+
+    return grp;
+  }
+
   // ---------------- Level Loading & State Transitions ----------------
 
   function resetRunnerToPoint(pos) {
@@ -1149,9 +1670,13 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     disposeGroupResources(courseGroup);
     movingPlatformMeshes = [];
     crumblingPlatformNodes = [];
+    seesawPlatformMeshes = [];
+    conveyorPlatformMeshes = [];
+    bridgeSegmentNodes = [];
     collapsedPlatformIds = new Set();
     spinnerObjects = [];
     pendulumObjects = [];
+    pistonObjects = [];
     bumperObjects = [];
     enemyNodes = [];
     defeatedEnemyIds = new Set();
@@ -1159,6 +1684,8 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     tntCrateNodes = [];
     vocabOrbNodes = [];
     gateObjects = [];
+    choiceWallNodes = [];
+    wordSwitchNodes = [];
     boostPadObjects = [];
     jumpPadObjects = [];
     scenicPropBalloons = [];
@@ -1173,7 +1700,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     const { theme } = currentCourse;
     skyUniforms.uTopColor.value.set(theme.skyTop);
     skyUniforms.uHorizonColor.value.set(theme.skyHorizon);
-    scene.fog = new THREE.Fog(theme.fogColor, 62, 220);
+    scene.fog = new THREE.Fog(theme.fogColor, 68, 250);
     waterMat.color.set(theme.waterColor);
 
     // Build platforms
@@ -1182,7 +1709,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       courseGroup.add(node);
       if (p.kind === "moving") {
         movingPlatformMeshes.push({ mesh: node, platform: p });
-      } else if (p.kind === "crumbling") {
+      } else if (p.kind === "crumbling" || p.kind === "hex") {
         crumblingPlatformNodes.push({
           mesh: node,
           platform: p,
@@ -1203,6 +1730,10 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         const pd = buildPendulumNode(obs, theme);
         courseGroup.add(pd.grp);
         pendulumObjects.push(pd);
+      } else if (obs.kind === "piston") {
+        const ps = buildPistonNode(obs, theme);
+        courseGroup.add(ps.grp);
+        pistonObjects.push(ps);
       } else if (obs.kind === "bumper") {
         const bm = buildBumperNode(obs, theme);
         courseGroup.add(bm.grp);
@@ -1246,11 +1777,25 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       vocabOrbNodes.push(vo);
     }
 
-    // Build question gates (10+ per level)
+    // Build question gates (10 per level)
     for (const g of currentCourse.gates) {
       const gn = buildQuestionGateNode(g, theme, currentCourse.gates.length);
       courseGroup.add(gn.grp);
       gateObjects.push(gn);
+    }
+
+    // Build in-world destructible Choice Walls
+    for (const wall of currentCourse.choiceWalls || []) {
+      const cw = buildChoiceWallNode(wall, theme);
+      courseGroup.add(cw.grp);
+      choiceWallNodes.push(cw);
+    }
+
+    // Build in-world Sentence Bridge switches
+    for (const ws of currentCourse.wordSwitches || []) {
+      const wn = buildWordSwitchNode(ws, theme);
+      courseGroup.add(wn.grp);
+      wordSwitchNodes.push(wn);
     }
 
     // Build finish crown arch
@@ -1258,6 +1803,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
 
     // Floating scenic islands & clouds
     courseGroup.add(buildScenicEnvironment(currentCourse));
+
+    // Build 2D vertical climbing citadel backdrops
+    for (const cz of currentCourse.climbZones || []) {
+      courseGroup.add(buildClimbBackdropNode(cz, theme));
+    }
 
     resetRunProgress();
     callbacks.onCourseLoaded?.(currentCourse);
@@ -1269,12 +1819,26 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     starsCollected = 0;
     bonusScore = 0;
     answeredTaskIds = new Set();
+    bridgeStepsByTask = new Map();
+    lockedSwitchPlateIds = new Set();
+    choiceWallMissedTasks = new Set();
+    wordBridgeMissedTasks = new Set();
+    lastSteppedPlateId = null;
+    wordBridgeCooldown = 0;
+    reportedApproachKey = "";
     collectedStarIds = new Set();
     collapsedPlatformIds = new Set();
     defeatedEnemyIds = new Set();
     masteryPendingCount = 0;
     activeGateIndex = null;
+    activeClimbZone = null;
+    if (reportedClimbZoneId !== null) {
+      reportedClimbZoneId = null;
+      callbacks.onClimbZoneChange?.(null);
+    }
     finishReachedSent = false;
+    tntFocusCrateId = null;
+    tntBlastFlight = { active: false, timer: 0, crateId: null };
     camYaw = currentCourse.spawn.yaw || 0;
     camOrbitYawOffset = 0;
     camOrbitPitchOffset = 0;
@@ -1301,7 +1865,34 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       cp.timer = 0;
       cp.respawnAt = 0;
       cp.mesh.visible = true;
-      cp.mesh.position.set(cp.platform.x, cp.platform.y, cp.platform.z);
+      cp.mesh.position.set(
+        cp.platform.x,
+        cp.platform.kind === "hex" ? cp.platform.y - cp.platform.thickness * 0.5 : cp.platform.y,
+        cp.platform.z,
+      );
+    }
+    for (const bseg of bridgeSegmentNodes) {
+      bseg.mesh.visible = false;
+      bseg.mesh.scale.set(1, 1, 1);
+    }
+    for (const cw of choiceWallNodes) {
+      cw.shattered = false;
+      cw.grp.visible = true;
+      for (const p of cw.panels) {
+        p.mesh.visible = true;
+        p.flashTimer = 0;
+        p.mat.emissive.set("#000000");
+        p.mat.emissiveIntensity = 0;
+      }
+    }
+    for (const wn of wordSwitchNodes) {
+      for (const pl of wn.plates) {
+        pl.locked = false;
+        pl.flashTimer = 0;
+        pl.topMesh.position.y = 0.08;
+        pl.topMat.emissive.set("#1d4ed8");
+        pl.topMat.emissiveIntensity = 0.25;
+      }
     }
     for (const en of enemyNodes) {
       en.defeatedUntil = 0;
@@ -1327,7 +1918,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     }
     for (const gn of gateObjects) {
       gn.unlocked = false;
-      gn.barrierGroup.visible = true;
+      gn.barrierGroup.visible = gn.gate.interactionMode !== "choice_wall";
     }
     refreshLocalizedTextures();
     snapCameraBehindPlayer();
@@ -1386,6 +1977,24 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     for (const gn of gateObjects) {
       applyGateSignTexture(gn);
     }
+    if (currentCourse) {
+      for (const cw of choiceWallNodes) {
+        const tex = createWideSignTexture(cw.wall.promptDe, t("signChoiceWallSub"), "#141d1a", currentCourse.theme.accentColor);
+        tex.userData.ownedByCourse = true;
+        if (cw.signMat.map?.userData?.ownedByCourse) cw.signMat.map.dispose();
+        cw.signMat.map = tex;
+        cw.signMat.emissiveMap = tex;
+        cw.signMat.needsUpdate = true;
+      }
+      for (const wn of wordSwitchNodes) {
+        const tex = createWideSignTexture(wn.ws.promptDe, t("signSentenceBridgeSub"), "#141d1a", "#5ef28c");
+        tex.userData.ownedByCourse = true;
+        if (wn.signMat.map?.userData?.ownedByCourse) wn.signMat.map.dispose();
+        wn.signMat.map = tex;
+        wn.signMat.emissiveMap = tex;
+        wn.signMat.needsUpdate = true;
+      }
+    }
     syncFinishBarrierVisuals();
   }
 
@@ -1395,6 +2004,18 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     gn.unlocked = true;
     answeredTaskIds.add(gn.gate.taskId);
     gn.barrierGroup.visible = false;
+    const cw = choiceWallNodes.find((item) => item.wall.gateIndex === gateIndex);
+    if (cw) {
+      cw.shattered = true;
+      for (const p of cw.panels) p.mesh.visible = false;
+    }
+    const wn = wordSwitchNodes.find((item) => item.ws.gateIndex === gateIndex);
+    if (wn) {
+      bridgeStepsByTask.set(gn.gate.taskId, wn.ws.correctOrder.length);
+      for (const bseg of bridgeSegmentNodes) {
+        if (bseg.taskId === gn.gate.taskId) bseg.mesh.visible = true;
+      }
+    }
 
     // Checkpoint advances safely to this gate plaza!
     checkpointPos = {
@@ -1544,19 +2165,65 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       const tr = getPlatformTransformAt(mp.platform, t);
       mp.mesh.position.set(tr.x, tr.y, tr.z);
     }
+    for (const ss of seesawPlatformMeshes) {
+      ss.mesh.rotation.z = getSeesawAngle(ss.platform, t);
+    }
+    for (const cv of conveyorPlatformMeshes) {
+      const dirSign = (cv.platform.conveyorSpeed || 0) >= 0 ? 1 : -1;
+      const spd = Math.abs(cv.platform.conveyorSpeed || 5.0);
+      const len = cv.platform.length;
+      const count = cv.chevrons.length;
+      for (let i = 0; i < count; i++) {
+        const phase = ((i / count) + (t * spd * dirSign) / len) % 1;
+        const norm = phase < 0 ? phase + 1 : phase;
+        cv.chevrons[i].position.z = (0.5 - norm) * (len - 1.6);
+      }
+    }
     for (const cp of crumblingPlatformNodes) {
+      const baseY = cp.platform.kind === "hex" ? cp.platform.y - cp.platform.thickness * 0.5 : cp.platform.y;
       if (cp.state === "shaking") {
         cp.mesh.visible = true;
         cp.mesh.position.set(
           cp.platform.x + Math.sin(t * 58) * 0.09,
-          cp.platform.y - 0.05,
+          baseY - 0.05,
           cp.platform.z + Math.cos(t * 52) * 0.09,
         );
       } else if (cp.state === "collapsed") {
         cp.mesh.visible = false;
       } else {
         cp.mesh.visible = true;
-        cp.mesh.position.set(cp.platform.x, cp.platform.y, cp.platform.z);
+        cp.mesh.position.set(cp.platform.x, baseY, cp.platform.z);
+      }
+    }
+    for (const cw of choiceWallNodes) {
+      for (const p of cw.panels) {
+        if (p.flashTimer > 0) {
+          p.flashTimer = Math.max(0, p.flashTimer - dt);
+          p.mat.emissive.set("#ff1744");
+          p.mat.emissiveIntensity = 0.85 * (p.flashTimer / 0.65);
+          p.mesh.position.x = p.panel.localX + Math.sin(t * 55) * 0.14;
+        } else {
+          p.mat.emissive.set("#000000");
+          p.mat.emissiveIntensity = 0;
+          p.mesh.position.x = p.panel.localX;
+        }
+      }
+    }
+    for (const wn of wordSwitchNodes) {
+      for (const pl of wn.plates) {
+        if (pl.locked) {
+          pl.topMat.emissive.set("#22c55e");
+          pl.topMat.emissiveIntensity = 0.72;
+          pl.topMesh.position.y = 0.02;
+        } else if (pl.flashTimer > 0) {
+          pl.flashTimer = Math.max(0, pl.flashTimer - dt);
+          pl.topMat.emissive.set("#ef4444");
+          pl.topMat.emissiveIntensity = 0.9;
+        } else {
+          pl.topMat.emissive.set("#1d4ed8");
+          pl.topMat.emissiveIntensity = 0.28 + Math.sin(t * 3.5) * 0.08;
+          pl.topMesh.position.y = 0.08;
+        }
       }
     }
     for (const en of enemyNodes) {
@@ -1587,8 +2254,19 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       en.grp.visible = true;
       en.grp.position.set(es.x, es.y, es.z);
       en.grp.rotation.set(0, es.yaw, 0);
-      en.bodyPivot.position.y = Math.abs(Math.sin(t * (es.charging ? 14 : 9) + en.enemy.phase)) * 0.14;
-      en.bodyPivot.rotation.z = Math.sin(t * 9 + en.enemy.phase) * 0.08;
+      if (en.enemy.kind === "roller_golem") {
+        en.bodyPivot.position.y = 0.9;
+        en.bodyPivot.rotation.x -= dt * (es.charging ? 8.8 : 5.4);
+        en.bodyPivot.rotation.z = 0;
+      } else if (en.enemy.kind === "hopper_slime") {
+        const stretch = 1 + Math.min(0.28, (es.y - en.enemy.y) * 0.14);
+        en.bodyPivot.scale.set(1 / Math.sqrt(stretch), stretch, 1 / Math.sqrt(stretch));
+        en.bodyPivot.position.y = 0;
+        en.bodyPivot.rotation.z = Math.sin(t * 7 + en.enemy.phase) * 0.06;
+      } else {
+        en.bodyPivot.position.y = Math.abs(Math.sin(t * (es.charging ? 14 : 9) + en.enemy.phase)) * 0.14;
+        en.bodyPivot.rotation.z = Math.sin(t * 9 + en.enemy.phase) * 0.08;
+      }
     }
     for (const sp of spinnerObjects) {
       sp.armPivot.rotation.y = -getSpinnerAngle(sp.obs, t);
@@ -1596,6 +2274,13 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     for (const pd of pendulumObjects) {
       const hp = getPendulumHammerPos(pd.obs, t);
       pd.swingPivot.rotation.z = hp.swingAngle;
+    }
+    for (const ps of pistonObjects) {
+      const pState = getPistonStateAt(ps.obs, t);
+      ps.headGroup.position.x = pState.headLat;
+      const rodLen = Math.max(0.4, Math.abs(pState.headLat - pState.restLat));
+      ps.rodMesh.position.x = (pState.restLat + pState.headLat) * 0.5;
+      ps.rodMesh.scale.y = rodLen;
     }
     for (const bm of bumperObjects) {
       if (bm.popTimer > 0) {
@@ -1636,9 +2321,14 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         tc.sparkMesh.rotation.y = t * 6.5;
         tc.sparkMesh.scale.setScalar(0.85 + Math.abs(Math.sin(t * 14)) * 0.55);
       } else if (tc.state === "active") {
-        tc.grp.scale.set(1.06, 0.94, 1.06);
+        const shakeP = 1.06 + Math.sin(t * 28) * 0.06;
+        tc.grp.scale.set(shakeP, 1.98 - shakeP, shakeP);
         tc.sparkMesh.visible = true;
-        tc.sparkMesh.scale.setScalar(1.3);
+        tc.sparkMesh.rotation.y = t * 14;
+        tc.sparkMesh.scale.setScalar(1.4 + Math.abs(Math.sin(t * 24)) * 0.45);
+        if (Math.random() < 0.35) {
+          spawnParticleBurst(tc.crate.x, tc.crate.y + tc.crate.height + 0.15, tc.crate.z, 1, "#ff9f2e", 3.2, 0.28, 0.85);
+        }
       }
     }
     for (const vo of vocabOrbNodes) {
@@ -1700,15 +2390,59 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     courseTime += dt;
     runElapsedSec += dt;
 
-    // Track nearest course heading so chase camera sweeps smoothly around left/right turns
+    // 1.4-second visible TNT Explosion Flight before returning to checkpoint
+    if (tntBlastFlight.active) {
+      tntBlastFlight.timer -= dt;
+      player.vy += GRAVITY * dt;
+      player.x += player.vx * dt;
+      player.y += player.vy * dt;
+      player.z += player.vz * dt;
+      player.knockdownTimer = Math.max(player.knockdownTimer, tntBlastFlight.timer);
+      player.knockTimer = player.knockdownTimer;
+      if (Math.random() < 0.7) {
+        spawnParticleBurst(player.x, player.y + 0.5, player.z, 2, Math.random() < 0.5 ? "#ff5a1f" : "#ffd54f", 3.4, 0.45, 1.0);
+      }
+      localRig.root.position.set(player.x, player.y, player.z);
+      localRig.root.rotation.x += dt * 9.5;
+      localRig.applyPose({ dt, t: courseTime, yaw: player.yaw, speed: Math.hypot(player.vx, player.vz), anim: "tumble", jumpY: 2 });
+      if (tntBlastFlight.timer <= 0) {
+        tntBlastFlight.active = false;
+        localRig.root.rotation.set(0, 0, 0);
+        resetRunnerToPoint(checkpointPos);
+        snapCameraBehindPlayer();
+        callbacks.onCheckpointRespawn?.();
+        emitProgressUpdate();
+      }
+      return;
+    }
+
+    // Check if runner entered/exited a 2D Side-View Vertical Climb Zone (Dead Cells style!)
+    const prevClimbZone = activeClimbZone;
+    activeClimbZone = getActiveClimbZone(currentCourse, player.x, player.y, player.z);
+    const nextClimbId = activeClimbZone ? activeClimbZone.id : null;
+    if (nextClimbId !== reportedClimbZoneId) {
+      reportedClimbZoneId = nextClimbId;
+      callbacks.onClimbZoneChange?.(activeClimbZone);
+      if (!prevClimbZone && activeClimbZone) {
+        camOrbitYawOffset = 0;
+        camOrbitPitchOffset = 0;
+      }
+    }
+
+    // Track nearest course heading OR smoothly pivot sideways (+PI/2) for 2D climb sections
     const trackProg = sampleCourseTrackProgress(currentCourse, player.x, player.z);
-    if (player.grounded || Math.hypot(player.vx, player.vz) > 1.5) {
+    if (activeClimbZone) {
+      const sideCamYaw = wrapAnglePi(activeClimbZone.yaw + Math.PI * 0.5);
+      camYaw = lerpYawAngle(camYaw, sideCamYaw, 1 - Math.exp(-dt * 7.8));
+      camOrbitYawOffset = THREE.MathUtils.damp(camOrbitYawOffset, 0, 7.5, dt);
+      camOrbitPitchOffset = THREE.MathUtils.damp(camOrbitPitchOffset, 0, 7.5, dt);
+    } else if (player.grounded || Math.hypot(player.vx, player.vz) > 1.5) {
       camYaw = lerpYawAngle(camYaw, trackProg.nearestYaw, 1 - Math.exp(-dt * 3.4));
     }
 
     // Q / E keyboard camera rotation + gentle center damping while running
-    const turningCamLeft = keys.has("KeyQ");
-    const turningCamRight = keys.has("KeyE");
+    const turningCamLeft = !activeClimbZone && keys.has("KeyQ");
+    const turningCamRight = !activeClimbZone && keys.has("KeyE");
     if (turningCamLeft) camOrbitYawOffset = wrapAnglePi(camOrbitYawOffset + 2.2 * dt);
     if (turningCamRight) camOrbitYawOffset = wrapAnglePi(camOrbitYawOffset - 2.2 * dt);
     if (!draggingCam && !turningCamLeft && !turningCamRight && (Math.abs(player.vx) > 1 || Math.abs(player.vz) > 1)) {
@@ -1733,8 +2467,9 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     if (player.jumpPadCooldown > 0) player.jumpPadCooldown = Math.max(0, player.jumpPadCooldown - dt);
     if (player.slapCooldown > 0) player.slapCooldown = Math.max(0, player.slapCooldown - dt);
     if (player.waveTimer > 0) player.waveTimer = Math.max(0, player.waveTimer - dt);
+    if (wordBridgeCooldown > 0) wordBridgeCooldown = Math.max(0, wordBridgeCooldown - dt);
 
-    // Update crumbling platform countdowns & respawns
+    // Update crumbling & hex platform countdowns & respawns
     for (const cp of crumblingPlatformNodes) {
       if (cp.state === "shaking") {
         cp.timer -= dt;
@@ -1752,15 +2487,17 @@ export function createRunnerEngine(canvas, callbacks = {}) {
 
     const isKnockedDown = player.knockdownTimer > 0;
 
-    // Input direction in XZ relative to camera heading
+    // Input direction in XZ relative to camera heading (2D Climb Mode maps A/D left-right cleanly!)
     let moveRight = joyX;
-    let moveFwd = joyY;
+    let moveFwd = activeClimbZone ? 0 : joyY;
     if (keys.has("KeyA") || keys.has("ArrowLeft")) moveRight -= 1;
     if (keys.has("KeyD") || keys.has("ArrowRight")) moveRight += 1;
-    if (keys.has("KeyW") || keys.has("ArrowUp")) moveFwd += 1;
-    if (keys.has("KeyS") || keys.has("ArrowDown")) moveFwd -= 1;
+    if (!activeClimbZone) {
+      if (keys.has("KeyW") || keys.has("ArrowUp")) moveFwd += 1;
+      if (keys.has("KeyS") || keys.has("ArrowDown")) moveFwd -= 1;
+    }
 
-    if (autoRun && moveFwd >= 0 && !isKnockedDown) {
+    if (autoRun && !activeClimbZone && moveFwd >= 0 && !isKnockedDown) {
       moveFwd = Math.max(moveFwd, 1);
     }
     if (isKnockedDown) {
@@ -1801,8 +2538,13 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     const rightX = Math.cos(effCamYaw);
     const rightZ = -Math.sin(effCamYaw);
 
-    const wishX = rightX * moveRight + fwdX * moveFwd;
-    const wishZ = rightZ * moveRight + fwdZ * moveFwd;
+    let wishX = rightX * moveRight + fwdX * moveFwd;
+    let wishZ = rightZ * moveRight + fwdZ * moveFwd;
+    if (activeClimbZone) {
+      const zFwd = forwardVec(activeClimbZone.yaw);
+      wishX = zFwd.fx * moveRight;
+      wishZ = zFwd.fz * moveRight;
+    }
     const topSpeed =
       player.boostTimer > 0
         ? BOOST_RUN_SPEED
@@ -1810,7 +2552,28 @@ export function createRunnerEngine(canvas, callbacks = {}) {
           ? SPRINT_RUN_SPEED
           : BASE_RUN_SPEED;
 
-    const accel = isKnockedDown ? 2.6 : player.knockTimer > 0 ? 5.2 : player.grounded ? 26 : 15;
+    // Sample surface beneath player BEFORE integrating XZ + Y for ice traction, conveyor belts & seesaw drift
+    const surfNow = sampleCourseSurfaceAt(
+      currentCourse,
+      player.x,
+      player.y,
+      player.z,
+      PLAYER_RADIUS,
+      courseTime,
+      collapsedPlatformIds,
+      bridgeStepsByTask,
+    );
+
+    const isIceGrounded = Boolean(player.grounded && surfNow && surfNow.friction < 0.5);
+    const accel = isKnockedDown
+      ? 0.95
+      : player.knockTimer > 0
+        ? 1.75
+        : isIceGrounded
+          ? 2.4
+          : player.grounded
+            ? 26
+            : 14.5;
     const targetVx = wishX * topSpeed;
     const targetVz = wishZ * topSpeed;
     player.vx = THREE.MathUtils.damp(player.vx, targetVx, accel, dt);
@@ -1854,22 +2617,76 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     player.vy += GRAVITY * dt;
     if (player.vy < -28) player.vy = -28;
 
-    // Sample platform before and after integrating XZ + Y
-    const surfNow = sampleCourseSurfaceAt(
-      currentCourse,
-      player.x,
-      player.y,
-      player.z,
-      PLAYER_RADIUS,
-      courseTime,
-      collapsedPlatformIds,
-    );
     const carryVx = player.grounded && surfNow ? surfNow.carryVx : 0;
     const carryVz = player.grounded && surfNow ? surfNow.carryVz : 0;
 
     player.x += (player.vx + carryVx) * dt;
     player.z += (player.vz + carryVz) * dt;
     player.y += player.vy * dt;
+
+    // Keep runner softly aligned to center climbing plane during 2D side-view ascent
+    if (activeClimbZone && !isKnockedDown) {
+      const cLoc = worldToLocalXZ(player.x, player.z, activeClimbZone.x, activeClimbZone.z, activeClimbZone.yaw);
+      const maxLat = activeClimbZone.corridorWidth * 0.42;
+      const dampedLx = Math.max(-maxLat, Math.min(maxLat, THREE.MathUtils.damp(cLoc.lx, 0, 4.5, dt)));
+      const aligned = localToWorldXZ(dampedLx, cLoc.lz, activeClimbZone.x, activeClimbZone.z, activeClimbZone.yaw);
+      player.x = aligned.wx;
+      player.z = aligned.wz;
+    }
+
+    // In-World Choice Wall Collisions (SAMR Modification M: break right door or bounce back!)
+    const wallHit = evaluateChoiceWallCollisions(
+      currentCourse,
+      player.x,
+      player.y,
+      player.z,
+      PLAYER_RADIUS,
+      answeredTaskIds,
+    );
+    if (wallHit) {
+      if (wallHit.isCorrect) {
+        const firstAttempt = !choiceWallMissedTasks.has(wallHit.wall.taskId);
+        unlockGate(wallHit.wall.gateIndex);
+        bonusScore += 150;
+        player.boostTimer = Math.max(player.boostTimer, 1.35);
+        shakeTrauma = Math.max(shakeTrauma, 0.35);
+        spawnParticleBurst(wallHit.wall.x, wallHit.wall.y + 1.8, wallHit.wall.z, 28, "#5ef28c", 8.5, 0.72, 1.25);
+        soundFX.playWallShatter();
+        callbacks.onInWorldGateResult?.({
+          mode: "choice_wall",
+          gateIndex: wallHit.wall.gateIndex,
+          taskId: wallHit.wall.taskId,
+          correct: true,
+          firstAttempt,
+          chosen: wallHit.panel.optionText,
+          wall: wallHit.wall,
+        });
+      } else if (player.hitCooldown <= 0) {
+        const firstAttempt = !choiceWallMissedTasks.has(wallHit.wall.taskId);
+        choiceWallMissedTasks.add(wallHit.wall.taskId);
+        player.vx = wallHit.knockVx;
+        player.vy = wallHit.knockVy;
+        player.vz = wallHit.knockVz;
+        player.grounded = false;
+        player.knockTimer = 0.48;
+        player.hitCooldown = 0.5;
+        shakeTrauma = 0.75;
+        const cwNode = choiceWallNodes.find((c) => c.wall.id === wallHit.wall.id);
+        const pNode = cwNode?.panels.find((pn) => pn.panel.id === wallHit.panel.id);
+        if (pNode) pNode.flashTimer = 0.65;
+        spawnParticleBurst(player.x, player.y + 1.0, player.z, 18, "#ef4444", 7.0, 0.55, 1.1);
+        soundFX.playBrickBounce();
+        callbacks.onInWorldGateResult?.({
+          mode: "choice_wall",
+          gateIndex: wallHit.wall.gateIndex,
+          taskId: wallHit.wall.taskId,
+          correct: false,
+          firstAttempt,
+          chosen: wallHit.panel.optionText,
+          wall: wallHit.wall,
+        });
+      }
+    }
 
     // Enforce rotated Question Gates as solid checkpoints & Finish Arch barrier
     const gateCheck = evaluateCourseGates(currentCourse, player.z, player.x, answeredTaskIds, player.y);
@@ -1878,6 +2695,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       const bg = gateCheck.blockingGate;
       const gLoc = worldToLocalXZ(player.x, player.z, bg.x, bg.z, bg.yaw);
       if (
+        bg.interactionMode !== "choice_wall" &&
         Math.abs(gLoc.lx) <= bg.width * 0.65 &&
         Math.abs(player.y - bg.y) <= 4.0 &&
         gLoc.lz < 0.85 &&
@@ -1896,7 +2714,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       }
     }
 
-    // Trigger question dialog when entering gate trigger zone!
+    // Trigger question dialog when entering modal gate trigger zone!
     if (gateCheck.triggeredGate && activeGateIndex !== gateCheck.triggeredGate.index) {
       activeGateIndex = gateCheck.triggeredGate.index;
       const tg = gateCheck.triggeredGate;
@@ -1947,9 +2765,18 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       PLAYER_RADIUS,
       courseTime,
       collapsedPlatformIds,
+      bridgeStepsByTask,
     );
     const wasGrounded = player.grounded;
-    if (surfAfter && player.vy <= 0 && player.y <= surfAfter.surfaceY + 0.28) {
+    const surfRisingCatch =
+      surfAfter &&
+      surfAfter.surfaceY > player.y &&
+      surfAfter.surfaceY - player.y <= 1.45 &&
+      player.vy <= 3.5;
+    if (
+      surfAfter &&
+      ((player.vy <= 0 && player.y <= surfAfter.surfaceY + 0.35) || surfRisingCatch)
+    ) {
       if (!wasGrounded && player.vy < -5.5) {
         player.squashY = 0.78;
         player.squashXZ = 1.18;
@@ -1962,8 +2789,8 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       player.jumpsRemaining = 2;
       player.groundY = surfAfter.surfaceY;
 
-      // Trigger crumbling tile countdown if stepped onto solid crumbling platform
-      if (surfAfter.platform.kind === "crumbling") {
+      // Trigger crumbling / hex tile countdown if stepped onto solid crumbling or hex platform
+      if (surfAfter.platform.kind === "crumbling" || surfAfter.platform.kind === "hex") {
         const cp = crumblingPlatformNodes.find((c) => c.platform.id === surfAfter.platform.id);
         if (cp && cp.state === "solid") {
           cp.state = "shaking";
@@ -1974,6 +2801,145 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     } else {
       player.grounded = false;
       player.groundY = surfAfter ? surfAfter.surfaceY : -99;
+    }
+
+    // In-World Sentence Bridge Floor Switch Evaluation
+    for (const ws of currentCourse.wordSwitches || []) {
+      if (
+        !answeredTaskIds.has(ws.taskId) &&
+        Math.hypot(player.x - ws.courtyardX, player.z - ws.courtyardZ) <= 9.5 &&
+        Math.abs(player.y - ws.courtyardY) <= 2.5
+      ) {
+        const { fx, fz } = forwardVec(ws.yaw);
+        checkpointPos = {
+          x: ws.courtyardX - fx * 4.5,
+          y: ws.courtyardY + 0.12,
+          z: ws.courtyardZ - fz * 4.5,
+          yaw: ws.yaw || 0,
+        };
+      }
+    }
+
+    const stepHit =
+      player.grounded && wordBridgeCooldown <= 0
+        ? evaluateWordSwitchStep(currentCourse, player.x, player.y, player.z, PLAYER_RADIUS, bridgeStepsByTask)
+        : null;
+    if (!stepHit) {
+      if (!player.grounded || !evaluateWordSwitchStep(currentCourse, player.x, player.y, player.z, PLAYER_RADIUS, bridgeStepsByTask)) {
+        lastSteppedPlateId = null;
+      }
+    } else if (stepHit.plate.id !== lastSteppedPlateId && !lockedSwitchPlateIds.has(stepHit.plate.id)) {
+      lastSteppedPlateId = stepHit.plate.id;
+      const wn = wordSwitchNodes.find((item) => item.ws.id === stepHit.wordSwitch.id);
+      const pNode = wn?.plates.find((item) => item.plate.id === stepHit.plate.id);
+      if (stepHit.matched) {
+        const nextStep = stepHit.stepIndex + 1;
+        bridgeStepsByTask.set(stepHit.wordSwitch.taskId, nextStep);
+        lockedSwitchPlateIds.add(stepHit.plate.id);
+        if (pNode) pNode.locked = true;
+        for (const bseg of bridgeSegmentNodes) {
+          if (bseg.taskId === stepHit.wordSwitch.taskId && bseg.stepIndex < nextStep) {
+            if (!bseg.mesh.visible) {
+              bseg.mesh.visible = true;
+              spawnParticleBurst(bseg.platform.x, bseg.platform.y + 0.6, bseg.platform.z, 12, "#5ef28c", 5.5, 0.5, 1.0);
+            }
+          }
+        }
+        spawnParticleBurst(stepHit.plate.x, stepHit.plate.y + 0.5, stepHit.plate.z, 12, "#5ef28c", 5.2, 0.45, 0.95);
+        soundFX.playSwitchStep(stepHit.stepIndex);
+        if (stepHit.completed) {
+          const firstAttempt = !wordBridgeMissedTasks.has(stepHit.wordSwitch.taskId);
+          unlockGate(stepHit.wordSwitch.gateIndex);
+          bonusScore += 200;
+          soundFX.playBridgeComplete();
+          callbacks.onInWorldGateResult?.({
+            mode: "word_bridge",
+            gateIndex: stepHit.wordSwitch.gateIndex,
+            taskId: stepHit.wordSwitch.taskId,
+            correct: true,
+            firstAttempt,
+            chosen: stepHit.wordSwitch.correctOrder.join(" "),
+            wordSwitch: stepHit.wordSwitch,
+          });
+        } else {
+          callbacks.onInWorldSwitchProgress?.({
+            gateIndex: stepHit.wordSwitch.gateIndex,
+            taskId: stepHit.wordSwitch.taskId,
+            done: nextStep,
+            total: stepHit.wordSwitch.correctOrder.length,
+            word: stepHit.plate.word,
+            wordSwitch: stepHit.wordSwitch,
+          });
+        }
+      } else {
+        const firstAttempt = !wordBridgeMissedTasks.has(stepHit.wordSwitch.taskId);
+        wordBridgeMissedTasks.add(stepHit.wordSwitch.taskId);
+        wordBridgeCooldown = 0.6;
+        bridgeStepsByTask.set(stepHit.wordSwitch.taskId, 0);
+        if (wn) {
+          for (const pl of wn.plates) {
+            pl.locked = false;
+            lockedSwitchPlateIds.delete(pl.plate.id);
+          }
+        }
+        for (const bseg of bridgeSegmentNodes) {
+          if (bseg.taskId === stepHit.wordSwitch.taskId) bseg.mesh.visible = false;
+        }
+        if (pNode) pNode.flashTimer = 0.75;
+        player.vy = 6.2;
+        player.grounded = false;
+        spawnParticleBurst(stepHit.plate.x, stepHit.plate.y + 0.5, stepHit.plate.z, 14, "#ef4444", 5.8, 0.5, 1.0);
+        soundFX.playWrong();
+        callbacks.onInWorldGateResult?.({
+          mode: "word_bridge",
+          gateIndex: stepHit.wordSwitch.gateIndex,
+          taskId: stepHit.wordSwitch.taskId,
+          correct: false,
+          firstAttempt,
+          chosen: stepHit.plate.word,
+          wordSwitch: stepHit.wordSwitch,
+        });
+      }
+    }
+
+    // Track proximity to Choice Walls or Sentence Bridges for HUD banner
+    let nextApproach = null;
+    for (const cw of choiceWallNodes) {
+      if (answeredTaskIds.has(cw.wall.taskId)) continue;
+      if (Math.hypot(player.x - cw.wall.x, player.z - cw.wall.z) <= 23) {
+        nextApproach = {
+          mode: "choice_wall",
+          gateIndex: cw.wall.gateIndex,
+          taskId: cw.wall.taskId,
+          promptDe: cw.wall.promptDe,
+          hintDe: cw.wall.hintDe,
+        };
+        break;
+      }
+    }
+    if (!nextApproach) {
+      for (const wn of wordSwitchNodes) {
+        if (answeredTaskIds.has(wn.ws.taskId)) continue;
+        if (Math.hypot(player.x - wn.ws.courtyardX, player.z - wn.ws.courtyardZ) <= 19) {
+          nextApproach = {
+            mode: "word_bridge",
+            gateIndex: wn.ws.gateIndex,
+            taskId: wn.ws.taskId,
+            promptDe: wn.ws.promptDe,
+            hintDe: wn.ws.hintDe,
+            done: bridgeStepsByTask.get(wn.ws.taskId) || 0,
+            total: wn.ws.correctOrder.length,
+          };
+          break;
+        }
+      }
+    }
+    const nextKey = nextApproach
+      ? `${nextApproach.mode}:${nextApproach.taskId}:${nextApproach.done ?? ""}`
+      : "";
+    if (nextKey !== reportedApproachKey) {
+      reportedApproachKey = nextKey;
+      callbacks.onApproachInWorldGate?.(nextApproach);
     }
 
     // Footstep sound while running on track
@@ -2025,13 +2991,13 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         player.vy = hit.knockVy;
         player.vz = hit.knockVz;
         player.grounded = false;
-        player.knockTimer = 0.42;
+        player.knockTimer = 0.72;
         player.hitCooldown = 0.45;
         hitstopTimer = 0.042;
-        shakeTrauma = 0.78;
+        shakeTrauma = 0.88;
         player.squashY = 0.72;
         player.squashXZ = 1.24;
-        spawnParticleBurst(player.x, player.y + 0.7, player.z, 16, "#ff5a1f", 7.2, 0.5, 1.1);
+        spawnParticleBurst(player.x, player.y + 0.7, player.z, 18, "#ff5a1f", 8.0, 0.52, 1.15);
         if (hit.kind === "bumper") {
           const bm = bumperObjects.find((b) => b.obs.id === hit.obstacleId);
           if (bm) bm.popTimer = 0.25;
@@ -2077,13 +3043,13 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         player.vy = enemyHit.knockVy;
         player.vz = enemyHit.knockVz;
         player.grounded = false;
-        player.knockTimer = 0.45;
+        player.knockTimer = 0.78;
         player.hitCooldown = 0.55;
         hitstopTimer = 0.045;
-        shakeTrauma = 0.82;
+        shakeTrauma = 0.92;
         player.squashY = 0.72;
         player.squashXZ = 1.24;
-        spawnParticleBurst(player.x, player.y + 0.6, player.z, 16, "#ff4fd8", 7.4, 0.5, 1.1);
+        spawnParticleBurst(player.x, player.y + 0.6, player.z, 18, "#ff4fd8", 7.8, 0.52, 1.15);
         soundFX.playHit();
       }
     }
@@ -2092,7 +3058,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     for (const st of starObjects) {
       if (st.collected) continue;
       const d = Math.hypot(player.x - st.data.x, player.y + 0.75 - st.data.y, player.z - st.data.z);
-      if (d <= 1.28) {
+      if (d <= 1.35) {
         st.collected = true;
         st.mesh.visible = false;
         collectedStarIds.add(st.data.id);
@@ -2108,7 +3074,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     for (const vo of vocabOrbNodes) {
       if (vo.collected) continue;
       const d = Math.hypot(player.x - vo.data.x, player.y + 0.75 - vo.data.y, player.z - vo.data.z);
-      if (d <= 1.4) {
+      if (d <= 1.45) {
         vo.collected = true;
         vo.grp.visible = false;
         bonusScore += 120;
@@ -2120,7 +3086,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       }
     }
 
-    // 10s Countdown TNT Math Crates (triggered when jumping/landing on top of crate)
+    // 10s Countdown TNT Math Crates (triggered from ANY side OR landing on top!)
     for (const tc of tntCrateNodes) {
       if (tc.state === "cooldown") {
         if (courseTime >= tc.cooldownUntil) {
@@ -2134,25 +3100,28 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       if (tc.state !== "ready") continue;
       const dx = Math.abs(player.x - tc.crate.x);
       const dz = Math.abs(player.z - tc.crate.z);
-      const reachXZ = tc.crate.size * 0.68;
+      const reachXZ = tc.crate.size * 0.5 + PLAYER_RADIUS + 0.14;
       if (
         dx <= reachXZ &&
         dz <= reachXZ &&
-        player.vy <= 2.5 &&
-        player.y >= tc.crate.y + tc.crate.height * 0.4 &&
-        player.y <= tc.crate.y + tc.crate.height + 0.95
+        player.y <= tc.crate.y + tc.crate.height + 0.95 &&
+        player.y + PLAYER_HEIGHT >= tc.crate.y - 0.15
       ) {
         tc.state = "active";
-        player.x = tc.crate.x;
-        player.z = tc.crate.z;
-        player.y = tc.crate.y + tc.crate.height;
+        tntFocusCrateId = tc.crate.id;
+        // If runner jumped onto the top, stand neatly on crate; if touched from side, stay right next to crate so both stay clearly visible!
+        if (player.y >= tc.crate.y + tc.crate.height * 0.6) {
+          player.x = tc.crate.x;
+          player.z = tc.crate.z;
+          player.y = tc.crate.y + tc.crate.height;
+        }
         player.vx = 0;
         player.vy = 0;
         player.vz = 0;
         player.grounded = true;
         player.jumpsRemaining = 2;
         soundFX.playTntStart();
-        spawnParticleBurst(tc.crate.x, tc.crate.y + 1.3, tc.crate.z, 14, "#ff9f2e", 6.2, 0.48, 1.0);
+        spawnParticleBurst(tc.crate.x, tc.crate.y + tc.crate.height + 0.15, tc.crate.z, 16, "#ff9f2e", 6.5, 0.5, 1.05);
         callbacks.onReachTntCrate?.(tc.crate);
         return;
       }
@@ -2279,27 +3248,39 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       localRig.applyPose({ dt, t: nowSec, yaw: 0, speed: 0, anim: "idle", waveTimer: Math.sin(nowSec * 0.6) > 0.7 ? 0.5 : 0 });
     } else {
       const m = getChaseCamMetrics();
-      const dist = m.dist;
-      const height = m.baseHeight + camOrbitPitchOffset * 4.0;
+      const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      const isPortrait = aspect < 0.85;
+      const in2dClimb = Boolean(activeClimbZone);
+      const dist = in2dClimb ? (isPortrait ? 25.0 : 21.5) : m.dist;
+      const height = in2dClimb ? 3.1 : m.baseHeight + camOrbitPitchOffset * 4.0;
       const effYaw = camYaw + camOrbitYawOffset;
       camTargetPos.set(
         player.x + Math.sin(effYaw) * dist,
         player.y + height,
         player.z + Math.cos(effYaw) * dist,
       );
-      camTargetLook.set(
-        player.x - Math.sin(effYaw) * 4.6,
-        player.y + 1.45,
-        player.z - Math.cos(effYaw) * 4.6,
-      );
+      if (in2dClimb) {
+        const zFwd = forwardVec(activeClimbZone.yaw);
+        camTargetLook.set(
+          player.x + zFwd.fx * 2.4,
+          player.y + 1.85,
+          player.z + zFwd.fz * 2.4,
+        );
+      } else {
+        camTargetLook.set(
+          player.x - Math.sin(effYaw) * 4.6,
+          player.y + 1.45,
+          player.z - Math.cos(effYaw) * 4.6,
+        );
+      }
 
-      camPos.x = THREE.MathUtils.damp(camPos.x, camTargetPos.x, 10.5, dt);
+      camPos.x = THREE.MathUtils.damp(camPos.x, camTargetPos.x, in2dClimb ? 7.5 : 10.5, dt);
       camPos.y = THREE.MathUtils.damp(camPos.y, camTargetPos.y, 7.5, dt);
-      camPos.z = THREE.MathUtils.damp(camPos.z, camTargetPos.z, 10.5, dt);
+      camPos.z = THREE.MathUtils.damp(camPos.z, camTargetPos.z, in2dClimb ? 7.5 : 10.5, dt);
 
-      camLook.x = THREE.MathUtils.damp(camLook.x, camTargetLook.x, 12, dt);
+      camLook.x = THREE.MathUtils.damp(camLook.x, camTargetLook.x, in2dClimb ? 8.5 : 12, dt);
       camLook.y = THREE.MathUtils.damp(camLook.y, camTargetLook.y, 9, dt);
-      camLook.z = THREE.MathUtils.damp(camLook.z, camTargetLook.z, 12, dt);
+      camLook.z = THREE.MathUtils.damp(camLook.z, camTargetLook.z, in2dClimb ? 8.5 : 12, dt);
 
       shakeTrauma = Math.max(0, shakeTrauma - dt * 2.2);
       const shakeMag = shakeTrauma * shakeTrauma * 0.42;
@@ -2310,12 +3291,13 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       );
       camera.lookAt(camLook);
 
+      const baseFov = in2dClimb ? (isPortrait ? 52 : 45) : m.fov;
       const desiredFov =
         player.boostTimer > 0
-          ? m.fov + 9
+          ? baseFov + 9
           : player.isSprinting
-            ? m.fov + 5
-            : m.fov;
+            ? baseFov + 5
+            : baseFov;
       if (Math.abs(camera.fov - desiredFov) > 0.05) {
         camera.fov = THREE.MathUtils.damp(camera.fov, desiredFov, 7, dt);
         camera.updateProjectionMatrix();
@@ -2396,8 +3378,12 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         if (gameState !== "playing") break;
       }
       stepCourseVisuals(courseTime, visDt);
+    } else if (gameState === "math" && tntFocusCrateId) {
+      // Keep live TNT crate sparks & 3D scene animating in background while top-right defusal card is open!
+      courseTime += visDt;
+      stepCourseVisuals(courseTime, visDt);
     } else {
-      // Paused / Question / Math / Gameover: freeze gameplay physics
+      // Paused / Question / Stamina Math / Gameover: freeze gameplay physics
       if (finishCrownMesh) finishCrownMesh.rotation.y += visDt * 0.8;
     }
 
@@ -2449,6 +3435,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       emitProgressUpdate();
     },
     defuseTntCrate(crateId) {
+      tntFocusCrateId = null;
       const tc = tntCrateNodes.find((item) => item.crate.id === crateId);
       if (tc) {
         tc.state = "defused";
@@ -2467,20 +3454,38 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       soundFX.playStaminaRefill();
       emitProgressUpdate();
     },
-    detonateTntCrate(crateId) {
+    triggerTntBlastLaunch(crateId, durationSec = 1.4) {
+      tntFocusCrateId = null;
       const tc = tntCrateNodes.find((item) => item.crate.id === crateId);
+      let blastDx = Math.sin(player.yaw || 0);
+      let blastDz = Math.cos(player.yaw || 0);
       if (tc) {
         tc.state = "cooldown";
-        tc.cooldownUntil = courseTime + 4.5;
+        tc.cooldownUntil = courseTime + 5.5;
         tc.grp.visible = false;
-        spawnParticleBurst(tc.crate.x, tc.crate.y + 1.0, tc.crate.z, 36, "#ff4d2e", 9.5, 0.8, 1.45);
-        spawnParticleBurst(tc.crate.x, tc.crate.y + 1.2, tc.crate.z, 22, "#ffd54f", 8.2, 0.7, 1.25);
+        const dx = player.x - tc.crate.x;
+        const dz = player.z - tc.crate.z;
+        const len = Math.hypot(dx, dz);
+        if (len > 0.15) {
+          blastDx = dx / len;
+          blastDz = dz / len;
+        }
+        spawnParticleBurst(tc.crate.x, tc.crate.y + 1.1, tc.crate.z, 40, "#ff4d2e", 11.5, 0.95, 1.65);
+        spawnParticleBurst(tc.crate.x, tc.crate.y + 1.3, tc.crate.z, 26, "#ffd54f", 9.8, 0.85, 1.4);
       }
+      player.vx = blastDx * 13.5;
+      player.vz = blastDz * 13.5;
+      player.vy = 18.2;
+      player.grounded = false;
+      player.knockdownTimer = durationSec;
+      player.knockTimer = durationSec;
+      tntBlastFlight = { active: true, timer: durationSec, crateId };
       shakeTrauma = 1.0;
       soundFX.playExplosion();
-      resetRunnerToPoint(checkpointPos);
-      snapCameraBehindPlayer();
       emitProgressUpdate();
+    },
+    detonateTntCrate(crateId) {
+      this.triggerTntBlastLaunch(crateId, 1.4);
     },
     triggerJump: triggerJumpInput,
     releaseJump: releaseJumpInput,
@@ -2527,13 +3532,13 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       for (const en of enemyNodes) {
         if (defeatedEnemyIds.has(en.enemy.id)) continue;
         const es = getEnemyStateAt(en.enemy, courseTime);
-        if (Math.abs(es.y - player.y) > 2.2) continue;
+        if (Math.abs(es.y - player.y) > 2.4) continue;
         const dx = es.x - player.x;
         const dz = es.z - player.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > 3.5) continue;
+        if (dist > 4.2) continue;
         const dot = dist > 0.05 ? (dx / dist) * dirX + (dz / dist) * dirZ : 1;
-        if (dot < -0.25 && dist > 1.35) continue;
+        if (dot < -0.25 && dist > 1.5) continue;
         if (dist < bestDist) {
           bestDist = dist;
           hitEnemy = { en, es, dx, dz, dist };
@@ -2544,15 +3549,15 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         const { en, es, dx, dz, dist } = hitEnemy;
         defeatedEnemyIds.add(en.enemy.id);
         en.defeatedUntil = courseTime + 6.5;
-        en.flyTimer = 0.8;
+        en.flyTimer = 0.95;
         const fx = dist > 0.05 ? dx / dist : dirX;
         const fz = dist > 0.05 ? dz / dist : dirZ;
-        en.flyVx = fx * 16;
-        en.flyVy = 9.5;
-        en.flyVz = fz * 16;
+        en.flyVx = fx * 22;
+        en.flyVy = 11.5;
+        en.flyVz = fz * 22;
         bonusScore += 150;
-        shakeTrauma = Math.max(shakeTrauma, 0.3);
-        spawnParticleBurst(es.x, es.y + 0.8, es.z, 18, "#ff9f2e", 7.4, 0.55, 1.15);
+        shakeTrauma = Math.max(shakeTrauma, 0.35);
+        spawnParticleBurst(es.x, es.y + 0.8, es.z, 20, "#ff9f2e", 8.2, 0.58, 1.2);
         soundFX.playEnemySlap();
         emitProgressUpdate();
         callbacks.onSlapImpact?.({ hitEnemy: true, kind: en.enemy.kind });
@@ -2597,33 +3602,33 @@ export function createRunnerEngine(canvas, callbacks = {}) {
           msg.ax + (Number(msg.kx) || 0) * 0.9,
           (Number(msg.ay) || 0) + 1.0,
           msg.az + (Number(msg.kz) || 0) * 0.9,
-          msg.targetId ? 14 : 6,
+          msg.targetId ? 16 : 6,
           msg.targetId ? "#ff4fd8" : "#ffffff",
-          6.0,
-          0.42,
-          0.95,
+          7.0,
+          0.46,
+          1.05,
         );
       }
       if (selfId && msg.attackerId === selfId) {
         if (msg.targetId) {
-          shakeTrauma = Math.max(shakeTrauma, 0.25);
+          shakeTrauma = Math.max(shakeTrauma, 0.35);
           soundFX.playSlap(true);
           callbacks.onSlapImpact?.({ hit: true, targetName: msg.targetName || "Runner" });
         }
         return;
       }
       if (selfId && msg.targetId === selfId) {
-        player.vx = (Number(msg.kx) || 0) * 10.5;
-        player.vz = (Number(msg.kz) || 0) * 10.5;
-        player.vy = Number(msg.ky) || 7.4;
+        player.vx = (Number(msg.kx) || 0) * 24.5;
+        player.vz = (Number(msg.kz) || 0) * 24.5;
+        player.vy = Number(msg.ky) || 10.6;
         player.grounded = false;
-        player.knockdownTimer = Math.max(0.5, Number(msg.stunSec) || 1.15);
+        player.knockdownTimer = Math.max(0.65, Number(msg.stunSec) || 1.48);
         player.knockTimer = player.knockdownTimer;
-        hitstopTimer = 0.045;
-        shakeTrauma = 0.85;
-        player.squashY = 0.7;
-        player.squashXZ = 1.28;
-        spawnParticleBurst(player.x, player.y + 0.9, player.z, 20, "#ff4fd8", 7.8, 0.55, 1.15);
+        hitstopTimer = 0.05;
+        shakeTrauma = 0.95;
+        player.squashY = 0.68;
+        player.squashXZ = 1.32;
+        spawnParticleBurst(player.x, player.y + 0.9, player.z, 24, "#ff4fd8", 8.8, 0.6, 1.25);
         soundFX.playSlap(true);
         emitProgressUpdate();
         callbacks.onSlapImpact?.({ victim: true, attackerName: msg.attackerName || "Runner" });
@@ -2711,6 +3716,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         tntDefusedCount: tntCrateNodes.filter((n) => n.state === "defused").length,
         vocabOrbsCount: vocabOrbNodes.length,
         vocabCollectedCount: vocabOrbNodes.filter((n) => n.collected).length,
+        inClimbZone: Boolean(activeClimbZone),
         masteryPendingCount,
         starsCollected,
         bonusScore,

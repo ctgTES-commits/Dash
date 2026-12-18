@@ -2,11 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildRunnerCourse,
+  evaluateChoiceWallCollisions,
   evaluateCourseGates,
   evaluateEnemyCollisions,
   evaluateObstacleCollisions,
+  evaluateWordSwitchStep,
+  getActiveClimbZone,
   getEnemyStateAt,
+  getPistonStateAt,
   getPlatformTransformAt,
+  getSeesawAngle,
   sampleCourseSurfaceAt,
   sampleCourseTrackProgress,
 } from "./runner_course";
@@ -31,10 +36,12 @@ test("all 6 winding courses build 10 gates, turns, ramps, jump pads, crumbling s
     assert.equal(course.level, lvl);
     assert.equal(course.gates.length, 10, `Level ${lvl} must have 10 question gates`);
     assert.ok(course.platforms.length >= 24, `Level ${lvl} should have multi-segment 10-gate course`);
+    assert.ok(course.totalLength >= 380, `Level ${lvl} should have 3x expanded track length (>= 380m)`);
     assert.ok(course.obstacles.length >= 8, `Level ${lvl} should have >= 8 obstacles`);
-    assert.ok(course.enemies.length >= 5, `Level ${lvl} must include >= 5 patrolling/charging enemies`);
+    assert.ok(course.enemies.length >= 8, `Level ${lvl} must include >= 8 monsters`);
+    assert.ok(course.climbZones.length >= 1, `Level ${lvl} must include >= 1 vertical 2D climb zone`);
 
-    // Must feature turns (yaw != 0), ramps, jump pads, and crumbling platforms
+    // Must feature turns (yaw != 0), ramps, jump pads, narrow choke bridges, and crumbling platforms
     assert.ok(
       course.platforms.some((p) => Math.abs(p.yaw || 0) > 0.2),
       `Level ${lvl} must include left/right turns`,
@@ -48,19 +55,31 @@ test("all 6 winding courses build 10 gates, turns, ramps, jump pads, crumbling s
       `Level ${lvl} must include crumbling stepping platforms`,
     );
     assert.ok(
+      course.platforms.some((p) => p.width <= 4.6),
+      `Level ${lvl} must include narrow choke bridges (Engstellen)`,
+    );
+    assert.ok(
       course.obstacles.some((o) => o.kind === "jumppad"),
       `Level ${lvl} must include jump pads`,
     );
 
-    // Every platform, gate, and finish stays inside [-220, 220] multiplayer sync bounds
+    // Every platform, gate, and finish stays inside [-700, 700] (within MultiplayerHub [-900, 900])
     for (const p of course.platforms) {
       assert.ok(
-        Math.abs(p.x) <= 220 && Math.abs(p.z) <= 220,
+        Math.abs(p.x) <= 700 && Math.abs(p.z) <= 700,
         `Level ${lvl} platform ${p.id} out of bounds: (${p.x}, ${p.z})`,
       );
     }
 
-    // Spawn must sit solidly on a wide starting platform
+    // Every pendulum must clear the track floor by at least 0.3m at lowest arc
+    for (const obs of course.obstacles) {
+      if (obs.kind === "pendulum") {
+        const clear = (obs.pivotHeight || 0) - (obs.armLength || 0) - (obs.hammerRadius || 0);
+        assert.ok(clear >= 0.3, `Level ${lvl} pendulum ${obs.id} clearance ${clear.toFixed(2)}m too low`);
+      }
+    }
+
+    // Spawn must sit solidly on a wide 20-player starting platform
     const spawnSurface = sampleCourseSurfaceAt(
       course,
       course.spawn.x,
@@ -70,7 +89,7 @@ test("all 6 winding courses build 10 gates, turns, ramps, jump pads, crumbling s
       0,
     );
     assert.ok(spawnSurface, `Level ${lvl} spawn must be on solid ground`);
-    assert.ok(spawnSurface.platform.width >= 4, `Level ${lvl} spawn platform must be wide`);
+    assert.ok(spawnSurface.platform.width >= 14, `Level ${lvl} spawn platform must be wide (>= 14m) for 20 students`);
 
     // Every question gate and the finish podium must rest on solid platforms, and have ordered progressPct
     let prevPct = 0;
@@ -93,8 +112,8 @@ test("all 6 winding courses build 10 gates, turns, ramps, jump pads, crumbling s
     );
     assert.ok(finSurf, `Level ${lvl} finish podium must rest on platform`);
 
-    // Level must include 10s countdown TNT crates and Vocab & Tip orbs resting on solid platforms
-    assert.ok(course.tntCrates.length >= 2, `Level ${lvl} must include >= 2 TNT crates`);
+    // Level must include >= 5 10s countdown TNT crates and Vocab & Tip orbs resting on solid platforms
+    assert.ok(course.tntCrates.length >= 5, `Level ${lvl} must include >= 5 TNT crates`);
     for (const crate of course.tntCrates) {
       assert.equal(crate.countdownSec, 10, `TNT crate ${crate.id} must have 10s countdown`);
       const crateSurf = sampleCourseSurfaceAt(course, crate.x, crate.y, crate.z, 0.35, 0);
@@ -165,8 +184,8 @@ test("Crash-style patrolling enemies bounce when stomped from above and knock ba
 
 test("lateral moving bridges oscillate perpendicular to rotated track heading and carry surface velocity", () => {
   const course = buildRunnerCourse(1);
-  const mov = course.platforms.find((p) => p.kind === "moving");
-  assert.ok(mov, "Course should include moving platforms");
+  const mov = course.platforms.find((p) => p.kind === "moving" && p.moveAxis === "lateral");
+  assert.ok(mov, "Course should include lateral moving platforms");
   assert.equal(mov.moveAxis, "lateral");
 
   const t0 = getPlatformTransformAt(mov, 0);
@@ -349,4 +368,248 @@ test("QR SVG encoder generates valid finder squares and SVG markup for iPad join
   assert.ok(svg.includes('viewBox="0 0 '));
   assert.ok(svg.includes("<path d=\"M"));
 });
+
+test("20-player wide courses include seesaws, conveyor belts, ice slides, hex tiles, and boxing-glove pistons with strong knockback", () => {
+  const seenKinds = new Set<string>();
+  const seenObstacles = new Set<string>();
+
+  for (let lvl = 1; lvl <= 6; lvl++) {
+    const course = buildRunnerCourse(lvl);
+    for (const p of course.platforms) seenKinds.add(p.kind);
+    for (const o of course.obstacles) seenObstacles.add(o.kind);
+
+    // Every spinner, pendulum, bumper, piston, and enemy has boosted knockback (>= 20)
+    for (const enemy of course.enemies) {
+      assert.ok(enemy.knockForce >= 20, `Level ${lvl} enemy ${enemy.id} must have strong knockForce`);
+    }
+  }
+
+  for (const reqKind of ["seesaw", "conveyor", "ice", "hex"]) {
+    assert.ok(seenKinds.has(reqKind), `Courses must include platform kind "${reqKind}"`);
+  }
+  assert.ok(seenObstacles.has("piston"), "Courses must include boxing-glove piston obstacles");
+
+  // Seesaw tilt & lateral slide carry velocity
+  const c1 = buildRunnerCourse(1);
+  const seesaw = c1.platforms.find((p) => p.kind === "seesaw");
+  assert.ok(seesaw, "Level 1 must include a seesaw beam");
+  const angle1 = getSeesawAngle(seesaw, 0.7);
+  const angle2 = getSeesawAngle(seesaw, 2.2);
+  assert.notEqual(angle1, angle2);
+
+  // Conveyor carries runner velocity and ice lowers friction to ~0.14
+  let foundIce = false;
+  let foundConveyor = false;
+  let foundHex = false;
+  let foundPiston = false;
+  for (let lvl = 1; lvl <= 6; lvl++) {
+    const c = buildRunnerCourse(lvl);
+    const ice = c.platforms.find((p) => p.kind === "ice");
+    if (ice && !foundIce) {
+      foundIce = true;
+      const iceSurf = sampleCourseSurfaceAt(c, ice.x, ice.y, ice.z, 0.35, 0);
+      assert.ok(iceSurf && iceSurf.friction < 0.3, "Ice surface must have slippery low friction");
+    }
+    const conv = c.platforms.find((p) => p.kind === "conveyor");
+    if (conv && !foundConveyor) {
+      foundConveyor = true;
+      const convSurf = sampleCourseSurfaceAt(c, conv.x, conv.y, conv.z, 0.35, 0);
+      assert.ok(convSurf && Math.hypot(convSurf.carryVx, convSurf.carryVz) >= 3.0, "Conveyor must impart surface velocity");
+    }
+    const hex = c.platforms.find((p) => p.kind === "hex");
+    if (hex && !foundHex) {
+      foundHex = true;
+      const hexSolid = sampleCourseSurfaceAt(c, hex.x, hex.y, hex.z, 0.35, 0);
+      assert.ok(hexSolid, "Hex tile supports player before collapse");
+      const hexBroken = sampleCourseSurfaceAt(c, hex.x, hex.y, hex.z, 0.35, 0, new Set([hex.id]));
+      assert.equal(hexBroken, null, "Collapsed hex tile disappears cleanly");
+    }
+    const pist = c.obstacles.find((o) => o.kind === "piston");
+    if (pist && !foundPiston) {
+      foundPiston = true;
+      const ps = getPistonStateAt(pist, 0.5);
+      const pHit = evaluateObstacleCollisions(c, ps.headX, pist.y + 0.5, ps.headZ, 0.38, 1.7, 0.5);
+      assert.equal(pHit?.kind, "piston");
+      assert.equal(pHit?.isHazard, true);
+      assert.ok(pHit && Math.hypot(pHit.knockVx, pHit.knockVz) >= 22, "Piston strike knocks player far sideways");
+    }
+  }
+  assert.ok(foundIce && foundConveyor && foundHex && foundPiston);
+});
+
+test("SAMR Modification M: Choice Walls shatter on right panel and bounce on wrong panel; Sentence Bridges unlock Gate 10 progressively", () => {
+  for (let lvl = 1; lvl <= 6; lvl++) {
+    const course = buildRunnerCourse(lvl);
+    assert.equal(course.choiceWalls.length, 3, `Level ${lvl} must have 3 in-world Choice Walls (gates 2, 5, 8)`);
+    assert.equal(course.wordSwitches.length, 1, `Level ${lvl} must have 1 in-world Sentence Bridge before Gate 10`);
+
+    // Choice Wall check
+    const wall = course.choiceWalls[0];
+    const rightPanel = wall.panels.find((p) => p.isCorrect);
+    const wrongPanel = wall.panels.find((p) => !p.isCorrect);
+    assert.ok(rightPanel && wrongPanel);
+
+    const yaw = wall.yaw || 0;
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+
+    const wrongHit = evaluateChoiceWallCollisions(
+      course,
+      wall.x + rx * wrongPanel.localX,
+      wall.y + 0.2,
+      wall.z + rz * wrongPanel.localX,
+      0.38,
+      new Set(),
+    );
+    assert.ok(wrongHit && !wrongHit.isCorrect, "Wrong door panel triggers knockback");
+    assert.ok(Math.hypot(wrongHit.knockVx, wrongHit.knockVz) >= 12);
+
+    const rightHit = evaluateChoiceWallCollisions(
+      course,
+      wall.x + rx * rightPanel.localX,
+      wall.y + 0.2,
+      wall.z + rz * rightPanel.localX,
+      0.38,
+      new Set(),
+    );
+    assert.ok(rightHit && rightHit.isCorrect, "Right door panel passes cleanly");
+
+    // Modal gate evaluation skips choice_wall and word_bridge gates cleanly
+    const wallGateCheck = evaluateCourseGates(course, wall.z, wall.x, new Set(), wall.y);
+    assert.equal(wallGateCheck.triggeredGate, null, "Choice wall gate does not hijack run with modal");
+
+    // Sentence Bridge check: stepping plates in correct order reveals bridge planks step by step
+    const ws = course.wordSwitches[0];
+    const bridgePlanks = course.platforms.filter(
+      (p) => p.kind === "bridge_segment" && p.taskId === ws.taskId,
+    );
+    assert.equal(bridgePlanks.length, ws.correctOrder.length);
+
+    // Initially bridge planks do not support player
+    const firstPlank = bridgePlanks[0];
+    const emptyGap = sampleCourseSurfaceAt(course, firstPlank.x, firstPlank.y, firstPlank.z, 0.35, 0, new Set(), new Map());
+    assert.equal(emptyGap, null, "Bridge gap is open before stepping on plates");
+
+    const stepsMap = new Map<string, number>();
+    const usedIds = new Set<string>();
+    for (let stepIdx = 0; stepIdx < ws.correctOrder.length; stepIdx++) {
+      const targetPlate = ws.plates.find(
+        (pl) => pl.expectedIndices.includes(stepIdx) && !usedIds.has(pl.id),
+      );
+      assert.ok(targetPlate, `Level ${lvl} step ${stepIdx} must find matching word plate`);
+      usedIds.add(targetPlate.id);
+      const stepRes = evaluateWordSwitchStep(course, targetPlate.x, targetPlate.y, targetPlate.z, 0.38, stepsMap);
+      assert.ok(stepRes && stepRes.matched, `Level ${lvl} plate ${targetPlate.word} matches step ${stepIdx}`);
+      assert.equal(stepRes.completed, stepIdx === ws.correctOrder.length - 1);
+      stepsMap.set(ws.taskId, stepIdx + 1);
+    }
+
+    // After completing all steps, all bridge segments support player
+    for (const seg of bridgePlanks) {
+      const supported = sampleCourseSurfaceAt(course, seg.x, seg.y, seg.z, 0.35, 0, new Set(), stepsMap);
+      assert.ok(supported, `Level ${lvl} bridge segment ${seg.id} solid once completed`);
+    }
+  }
+});
+
+test("giant icy seesaws match Three.js tilt sign, all 4 monster types appear, and 2D climb zones switch cleanly", () => {
+  const seenEnemies = new Set<string>();
+  for (let lvl = 1; lvl <= 6; lvl++) {
+    const course = buildRunnerCourse(lvl);
+    for (const en of course.enemies) seenEnemies.add(en.kind);
+  }
+  for (const reqKind of ["patrol_bot", "charger_beetle", "hopper_slime", "roller_golem"]) {
+    assert.ok(seenEnemies.has(reqKind), `Courses must include monster kind "${reqKind}"`);
+  }
+
+  // Verify icy seesaw height sign matches mesh.rotation.z = +theta (+lx * sin(theta))
+  const c1 = buildRunnerCourse(1);
+  const seesaw = c1.platforms.find((p) => p.kind === "seesaw");
+  assert.ok(seesaw && seesaw.width >= 14, "Seesaw should be enlarged and present");
+  const testT = 0.7;
+  const theta = getSeesawAngle(seesaw, testT);
+  assert.ok(Math.abs(theta) > 0.05);
+  const rx = Math.cos(seesaw.yaw || 0);
+  const rz = -Math.sin(seesaw.yaw || 0);
+  const offsetLat = 4.0;
+  const ssSurf = sampleCourseSurfaceAt(
+    c1,
+    seesaw.x + rx * offsetLat,
+    seesaw.y + offsetLat * Math.sin(theta),
+    seesaw.z + rz * offsetLat,
+    0.35,
+    testT,
+  );
+  assert.ok(ssSurf, "Player standing on tilted icy seesaw plank is supported");
+  assert.ok(ssSurf.friction < 0.3, "Seesaw surface has icy low friction");
+  const expectedY = seesaw.y + offsetLat * Math.sin(theta);
+  assert.ok(Math.abs(ssSurf.surfaceY - expectedY) < 0.02, "Seesaw height sign matches Three.js rotation.z");
+
+  // Verify 2D Climb Zone activation inside tower and exit at summit
+  const cz = c1.climbZones[0];
+  assert.ok(cz, "Level 1 must expose a climb zone");
+  const insideCz = getActiveClimbZone(c1, cz.x, cz.yBase + 3.5, cz.z);
+  assert.equal(insideCz?.id, cz.id);
+  const fx = -Math.sin(cz.yaw || 0);
+  const fz = -Math.cos(cz.yaw || 0);
+  const atSummit = getActiveClimbZone(
+    c1,
+    cz.x + fx * (cz.length * 0.45),
+    cz.yTop,
+    cz.z + fz * (cz.length * 0.45),
+  );
+  assert.equal(atSummit, null, "Reaching summit exits 2D climb camera back to 3D runner view");
+});
+
+test("multiplayer gate isolation: student gate answers remain strictly per-student and never unlock peers' gates", () => {
+  const events: Array<{ code: string; payload: unknown }> = [];
+  const hub = new ClassroomHub({
+    onRoomEvent: (code, payload) => events.push({ code, payload }),
+  });
+
+  const roomRes = hub.createRoom("Isolierte Klasse", { slapEnabled: false });
+  const code = roomRes.room.code;
+  const studentA = hub.joinStudent(code, { name: "Anna", color: "#ef4444" });
+  const studentB = hub.joinStudent(code, { name: "Ben", color: "#3b82f6" });
+  assert.equal(studentA.ok, true);
+  assert.equal(studentB.ok, true);
+  if (!studentA.ok || !studentB.ok) return;
+
+  // Build valid answers for Station 1 and submit ONLY as Student A
+  const st1 = GERMAN_GRAMMAR_STATIONS[0];
+  const answersA: Record<string, unknown> = {};
+  for (const task of st1.tasks) {
+    answersA[task.id] = task.kind === "choice" ? task.correctAnswer : task.correctOrder;
+  }
+  const progA = hub.submitStationAttempt(code, {
+    studentId: studentA.student.id,
+    stationId: st1.id,
+    answers: answersA,
+  });
+  assert.equal(progA.ok, true);
+
+  // Student B still starts at Level 1 with zero completed stations and cannot inherit Anna's answers
+  const roster = hub.getRoomSummary(code);
+  assert.ok(roster);
+  const annaRow = roster.students.find((s) => s.id === studentA.student.id);
+  const benRow = roster.students.find((s) => s.id === studentB.student.id);
+  assert.equal(annaRow?.unlockedLevel, 2);
+  assert.equal(benRow?.unlockedLevel, 1);
+  assert.equal(benRow?.completedStationIds.length, 0);
+
+  // Verify local gate evaluation for Ben stays completely locked even though Anna finished
+  const course = buildRunnerCourse(1);
+  const benAnswered = new Set<string>();
+  const benGateEval = evaluateCourseGates(course, course.finish.z, course.finish.x, benAnswered, course.finish.y);
+  assert.equal(benGateEval.canCrossFinish, false);
+  assert.equal(benGateEval.answeredCount, 0);
+
+  // Verify no broadcast event contains any gate-unlock or answeredTaskIds command
+  for (const ev of events) {
+    const p = ev.payload as Record<string, unknown>;
+    assert.equal("unlockedGateIndex" in p, false);
+    assert.equal("answeredTaskIds" in p, false);
+  }
+});
+
 

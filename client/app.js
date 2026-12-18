@@ -20,6 +20,7 @@ const autoStartParam = urlParams.get("autostart") === "1";
 const worldCanvas = document.getElementById("world-canvas");
 const weaveToast = document.getElementById("weave-toast");
 const vocabBanner = document.getElementById("vocab-banner");
+const worldPromptBanner = document.getElementById("world-prompt-banner");
 
 // Overlays
 const titleOverlay = document.getElementById("title-overlay");
@@ -169,6 +170,8 @@ let latestSessionInfo = { joined: false, hosting: false, student: null, room: nu
 let pendingEnterRunAfterAvatar = false;
 let sawTouchInput = false;
 let joyPointerId = null;
+let activeWorldPrompt = null;
+let worldPromptWrongTimer = null;
 
 function clearTntTimer() {
   if (tntTimerId) {
@@ -192,6 +195,28 @@ function showVocabBanner(orb) {
   }, 4400);
 }
 
+function renderWorldPromptBanner(info, wrongMsg = "") {
+  if (!worldPromptBanner) return;
+  if ((!info && !wrongMsg) || uiState !== "playing") {
+    worldPromptBanner.hidden = true;
+    return;
+  }
+  const isBridge = info?.mode === "word_bridge";
+  const eyebrow = isBridge
+    ? t("sentenceBridgeEyebrow", { done: info?.done ?? 0, total: info?.total ?? 0 })
+    : t("choiceWallEyebrow");
+  const promptText = info?.promptDe || "";
+  const subText = wrongMsg || info?.hintDe || "";
+  worldPromptBanner.className =
+    "world-prompt-banner" + (isBridge ? " is-bridge" : "") + (wrongMsg ? " is-wrong" : "");
+  worldPromptBanner.innerHTML = `
+    <div class="world-prompt-eyebrow">${escapeHtml(eyebrow)}</div>
+    ${promptText ? `<div class="world-prompt-text">${escapeHtml(promptText)}</div>` : ""}
+    ${subText ? `<div class="world-prompt-sub">${escapeHtml(subText)}</div>` : ""}
+  `;
+  worldPromptBanner.hidden = false;
+}
+
 function setUiState(nextState) {
   if (nextState !== "math") {
     clearTntTimer();
@@ -207,11 +232,17 @@ function setUiState(nextState) {
   titleOverlay.hidden = nextState !== "title";
   gameHud.hidden = nextState === "title";
   questionOverlay.hidden = nextState !== "question";
-  if (mathOverlay) mathOverlay.hidden = nextState !== "math";
+  if (mathOverlay) {
+    mathOverlay.hidden = nextState !== "math";
+    mathOverlay.classList.toggle("is-tnt-overlay", nextState === "math" && activeMathMode === "tnt");
+  }
   pauseOverlay.hidden = nextState !== "paused";
   resultsOverlay.hidden = nextState !== "gameover";
-  if (nextState !== "playing" && vocabBanner) {
-    vocabBanner.hidden = true;
+  if (nextState !== "playing") {
+    if (vocabBanner) vocabBanner.hidden = true;
+    if (worldPromptBanner) worldPromptBanner.hidden = true;
+  } else if (activeWorldPrompt) {
+    renderWorldPromptBanner(activeWorldPrompt);
   }
 
   syncMobileControlsVisibility();
@@ -495,6 +526,7 @@ function applyStaticTranslations() {
   if (uiState === "question" && activeQuestion) renderQuestionCard();
   else if (uiState === "math" && activeMathQuestion) renderMathCard();
   else if (uiState === "gameover" && lastResultsSummary) renderResultsOverlay();
+  else if (uiState === "playing" && activeWorldPrompt) renderWorldPromptBanner(activeWorldPrompt);
 }
 
 function startCourseRun(levelNum = selectedLevel) {
@@ -511,7 +543,13 @@ function startCourseRun(levelNum = selectedLevel) {
   mistakeHistory = [];
   pendingFinishSummary = null;
   lastResultsSummary = null;
+  activeWorldPrompt = null;
+  if (worldPromptWrongTimer) {
+    clearTimeout(worldPromptWrongTimer);
+    worldPromptWrongTimer = null;
+  }
   if (vocabBanner) vocabBanner.hidden = true;
+  if (worldPromptBanner) worldPromptBanner.hidden = true;
 
   engine.loadLevel(selectedLevel);
   engine.setMasteryPendingCount(0);
@@ -861,6 +899,7 @@ function updateTntTimerDom() {
   const txtEl = mathCard.querySelector("#tnt-timer-text");
   const fillEl = mathCard.querySelector("#tnt-timer-fill");
   const urgent = tntRemainingSec <= 3.5;
+  mathCard.classList.toggle("is-urgent", urgent);
   if (txtEl) {
     txtEl.textContent = t("tntCountdownLabel", { sec: tntRemainingSec.toFixed(1) });
     txtEl.classList.toggle("is-urgent", urgent);
@@ -955,7 +994,9 @@ function renderMathCard() {
   const pct = Math.max(0, Math.min(100, (tntRemainingSec / totalSec) * 100));
   const urgent = tntRemainingSec <= 3.5;
 
+  mathOverlay?.classList.toggle("is-tnt-overlay", isTnt);
   mathCard.classList.toggle("tnt-card", isTnt);
+  mathCard.classList.toggle("is-urgent", isTnt && urgent);
   mathCard.innerHTML = `
     <div class="gr-header">
       <div>
@@ -1007,15 +1048,14 @@ function openMathRefillQuiz() {
 function handleTntTimeout() {
   if (!activeMathQuestion || activeMathMode !== "tnt") return;
   clearTntTimer();
-  activeMathQuestion.correct = false;
-  activeMathQuestion.timedOut = true;
   comboStreak = 0;
   syncComboPill();
-  if (activeTntCrate) {
-    engine.detonateTntCrate(activeTntCrate.id);
+  const crateId = activeTntCrate?.id;
+  closeMathAndResume();
+  if (crateId) {
+    engine.triggerTntBlastLaunch(crateId, 1.4);
   }
-  showToast(t("toastTntBoom"), 2800);
-  renderMathCard();
+  showToast(t("tntBoomFlightToast"), 2500);
 }
 
 function openTntCrateQuiz(crate) {
@@ -1065,30 +1105,27 @@ function submitMathAnswer(val) {
 
   if (activeMathMode === "tnt") {
     clearTntTimer();
+    const crateId = activeTntCrate?.id;
     if (isRight) {
       comboStreak += 1;
       maxComboStreak = Math.max(maxComboStreak, comboStreak);
       syncComboPill();
-      if (activeTntCrate) {
-        engine.defuseTntCrate(activeTntCrate.id);
+      closeMathAndResume();
+      if (crateId) {
+        engine.defuseTntCrate(crateId);
       }
       if (comboStreak >= 2) {
         engine.triggerComboSurge(2.5);
       }
       showToast(t("toastTntDefused"), 2200);
-      renderMathCard();
-      if (mathResumeTimer) clearTimeout(mathResumeTimer);
-      mathResumeTimer = setTimeout(() => {
-        if (uiState === "math") closeMathAndResume();
-      }, 800);
     } else {
       comboStreak = 0;
       syncComboPill();
-      if (activeTntCrate) {
-        engine.detonateTntCrate(activeTntCrate.id);
+      closeMathAndResume();
+      if (crateId) {
+        engine.triggerTntBlastLaunch(crateId, 1.4);
       }
-      showToast(t("toastTntBoom"), 2800);
-      renderMathCard();
+      showToast(t("tntBoomFlightToast"), 2500);
     }
     return;
   }
@@ -1314,8 +1351,118 @@ const engine = createRunnerEngine(worldCanvas, {
   onReachQuestionGate(gate) {
     openQuestionGate(gate);
   },
+  onApproachInWorldGate(info) {
+    activeWorldPrompt = info || null;
+    if (worldPromptWrongTimer) {
+      clearTimeout(worldPromptWrongTimer);
+      worldPromptWrongTimer = null;
+    }
+    renderWorldPromptBanner(activeWorldPrompt);
+  },
+  onInWorldSwitchProgress({ done, total, word, wordSwitch }) {
+    if (activeWorldPrompt && activeWorldPrompt.mode === "word_bridge") {
+      activeWorldPrompt = { ...activeWorldPrompt, done, total };
+      renderWorldPromptBanner(activeWorldPrompt);
+    } else if (wordSwitch) {
+      activeWorldPrompt = {
+        mode: "word_bridge",
+        gateIndex: wordSwitch.gateIndex,
+        taskId: wordSwitch.taskId,
+        promptDe: wordSwitch.promptDe,
+        hintDe: wordSwitch.hintDe,
+        done,
+        total,
+      };
+      renderWorldPromptBanner(activeWorldPrompt);
+    }
+    showToast(t("sentenceBridgeStep", { done, total, word }), 1400);
+  },
+  onInWorldGateResult({ mode, gateIndex, taskId, correct, firstAttempt, chosen, wall, wordSwitch }) {
+    const station = stations.find((s) => s.level === selectedLevel);
+    const task =
+      station?.tasks?.[gateIndex] || station?.tasks?.find((item) => item.id === taskId) || null;
+    const hintText =
+      pickLang(
+        task?.promptHintDe || task?.promptHint || wall?.hintDe || wordSwitch?.hintDe,
+        task?.promptHint || wall?.hintDe || wordSwitch?.hintDe,
+      ) || "";
+
+    if (correct) {
+      if (gateCorrectness[gateIndex] === null) {
+        gateCorrectness[gateIndex] = Boolean(firstAttempt);
+      }
+      if (firstAttempt) {
+        answersByTask[taskId] =
+          mode === "word_bridge" && wordSwitch ? [...wordSwitch.correctOrder] : chosen;
+      }
+      comboStreak += 1;
+      maxComboStreak = Math.max(maxComboStreak, comboStreak);
+      if (comboStreak >= 2) {
+        engine.triggerComboSurge(2.5);
+      }
+      activeWorldPrompt = null;
+      if (worldPromptBanner) worldPromptBanner.hidden = true;
+      showToast(
+        mode === "choice_wall"
+          ? t("choiceWallPass", { answer: chosen, streak: comboStreak })
+          : t("sentenceBridgeOpen", { idx: gateIndex + 1 }),
+        2100,
+      );
+      syncGatePips();
+      syncComboPill();
+      return;
+    }
+
+    comboStreak = 0;
+    syncComboPill();
+    if (firstAttempt) {
+      answersByTask[taskId] = mode === "word_bridge" ? [chosen] : chosen;
+      gateCorrectness[gateIndex] = false;
+      if (!unmasteredGateIndices.includes(gateIndex)) {
+        unmasteredGateIndices.push(gateIndex);
+      }
+      engine.setMasteryPendingCount(unmasteredGateIndices.length);
+      const correctDisplay = task
+        ? Array.isArray(task.correctOrder)
+          ? task.correctOrder.join(" ")
+          : task.correctOption || ""
+        : wall?.correctAnswer || wordSwitch?.correctOrder?.join(" ") || "";
+      mistakeHistory.push({
+        gateIndex,
+        taskId,
+        promptDe: task?.promptDe || wall?.promptDe || wordSwitch?.promptDe || "",
+        chosenDisplay: String(chosen ?? ""),
+        correctDisplay,
+        explanationDe: task?.explanationDe || wall?.explanationDe || "",
+        explanationEn: task?.explanation || task?.explanationDe || "",
+      });
+      syncGatePips();
+    }
+
+    if (mode === "word_bridge" && activeWorldPrompt) {
+      activeWorldPrompt = { ...activeWorldPrompt, done: 0 };
+    }
+    const errMsg =
+      mode === "choice_wall"
+        ? t("choiceWallWrong", { hint: hintText })
+        : t("sentenceBridgeWrong", { hint: hintText });
+    showToast(errMsg, 2200);
+    renderWorldPromptBanner(activeWorldPrompt, errMsg);
+    if (worldPromptWrongTimer) clearTimeout(worldPromptWrongTimer);
+    worldPromptWrongTimer = setTimeout(() => {
+      renderWorldPromptBanner(activeWorldPrompt);
+    }, 1800);
+  },
   onReachTntCrate(crate) {
     openTntCrateQuiz(crate);
+  },
+  onClimbZoneChange(zone) {
+    if (uiState !== "playing") return;
+    if (zone) {
+      showToast(t("toastClimbEnter"), 3200);
+    } else {
+      showToast(t("toastClimbExit"), 2000);
+    }
   },
   onCollectVocabOrb(orb) {
     showVocabBanner(orb);

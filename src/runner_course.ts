@@ -1,10 +1,14 @@
-// Deterministic 3D Winding Obstacle-Course Generator, Crumbling Platforms, Enemies, Jump Pads & 10-Gate Progression
+// Deterministic 3D Winding Obstacle-Course Generator, Fall-Guys Skill Obstacles,
+// In-World Choice Walls & Sentence Bridges, Enemies, Jump Pads & 10-Gate Progression.
 // Pure TypeScript module with zero DOM/Three.js dependencies so it is 100% unit-testable.
 
 import {
   GERMAN_GRAMMAR_STATIONS,
   VOCAB_ORBS_BY_LEVEL,
+  evaluateTaskAnswer,
   type GrammarStationSpec,
+  type GrammarTaskChoice,
+  type GrammarTaskWordOrder,
   type VocabOrbSpec,
 } from "./german_curriculum";
 
@@ -21,9 +25,22 @@ export interface CourseTheme {
   accentColor: string;
 }
 
+export type CoursePlatformKind =
+  | "static"
+  | "moving"
+  | "ramp"
+  | "crumbling"
+  | "checkpoint"
+  | "finish"
+  | "ice"
+  | "conveyor"
+  | "seesaw"
+  | "hex"
+  | "bridge_segment";
+
 export interface CoursePlatform {
   id: string;
-  kind: "static" | "moving" | "ramp" | "crumbling" | "checkpoint" | "finish";
+  kind: CoursePlatformKind;
   // Center X, top surface Y, center Z
   x: number;
   y: number;
@@ -41,9 +58,20 @@ export interface CoursePlatform {
   moveAmp?: number;
   moveSpeed?: number;
   movePhase?: number;
-  // Optional crumbling platform timings
+  // Optional crumbling / hex collapse timings
   collapseDelay?: number;
   respawnDelay?: number;
+  hexRadius?: number;
+  // Conveyor & Ice surface physics
+  conveyorSpeed?: number; // + forward, - reverse
+  friction?: number; // 1.0 normal, ~0.14 ice
+  // Seesaw beam tilt physics
+  tiltAmp?: number;
+  tiltSpeed?: number;
+  tiltPhase?: number;
+  // Progressive word-bridge linkage
+  bridgeStepIndex?: number;
+  taskId?: string;
   // Optional checkpoint / gate linkage
   gateIndex?: number; // 0..9+
   colorOverride?: string;
@@ -51,7 +79,7 @@ export interface CoursePlatform {
 
 export interface CourseObstacle {
   id: string;
-  kind: "spinner" | "pendulum" | "bumper" | "boost" | "jumppad";
+  kind: "spinner" | "pendulum" | "bumper" | "boost" | "jumppad" | "piston";
   x: number;
   y: number;
   z: number;
@@ -70,16 +98,22 @@ export interface CourseObstacle {
   // Bumper props
   radius?: number;
   bounceForce?: number;
-  // Boost / Jump Pad props
+  // Boost / Jump Pad / Piston props
   width?: number;
   length?: number;
+  height?: number;
   jumpVy?: number;
   forwardBoost?: number;
+  // Piston props
+  side?: -1 | 1;
+  restOffset?: number;
+  strokeDist?: number;
+  knockForce?: number;
 }
 
 export interface CourseEnemy {
   id: string;
-  kind: "patrol_bot" | "charger_beetle";
+  kind: "patrol_bot" | "charger_beetle" | "hopper_slime" | "roller_golem";
   x: number;
   y: number;
   z: number;
@@ -123,6 +157,8 @@ export interface CourseVocabOrb {
   tipEn: string;
 }
 
+export type GateInteractionMode = "modal" | "choice_wall" | "word_bridge";
+
 export interface CourseQuestionGate {
   index: number; // 0..9+
   taskId: string;
@@ -133,6 +169,66 @@ export interface CourseQuestionGate {
   width: number;
   platformId: string;
   progressPct: number;
+  interactionMode: GateInteractionMode;
+  promptDe?: string;
+  options?: string[];
+}
+
+export interface CourseChoiceWallPanel {
+  id: string;
+  optionText: string;
+  isCorrect: boolean;
+  colorHex: string;
+  localX: number;
+  width: number;
+}
+
+export interface CourseChoiceWall {
+  id: string;
+  gateIndex: number;
+  taskId: string;
+  promptDe: string;
+  hintDe: string;
+  hintEn: string;
+  explanationDe: string;
+  explanationEn: string;
+  correctAnswer: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  totalWidth: number;
+  height: number;
+  panels: CourseChoiceWallPanel[];
+}
+
+export interface CourseWordSwitchPlate {
+  id: string;
+  word: string;
+  expectedIndices: number[];
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  width: number;
+  length: number;
+}
+
+export interface CourseWordSwitch {
+  id: string;
+  gateIndex: number;
+  taskId: string;
+  promptDe: string;
+  hintDe: string;
+  hintEn: string;
+  explanationDe: string;
+  explanationEn: string;
+  correctOrder: string[];
+  courtyardX: number;
+  courtyardY: number;
+  courtyardZ: number;
+  yaw: number;
+  plates: CourseWordSwitchPlate[];
 }
 
 export interface CourseWaypoint {
@@ -141,6 +237,17 @@ export interface CourseWaypoint {
   z: number;
   yaw: number;
   cumDist: number;
+}
+
+export interface CourseClimbZone {
+  id: string;
+  x: number;
+  yBase: number;
+  yTop: number;
+  z: number;
+  yaw: number;
+  length: number;
+  corridorWidth: number;
 }
 
 export interface RunnerCourse {
@@ -159,6 +266,9 @@ export interface RunnerCourse {
   obstacles: CourseObstacle[];
   enemies: CourseEnemy[];
   gates: CourseQuestionGate[];
+  choiceWalls: CourseChoiceWall[];
+  wordSwitches: CourseWordSwitch[];
+  climbZones: CourseClimbZone[];
   collectibles: CourseCollectible[];
   tntCrates: CourseTntCrate[];
   vocabOrbs: CourseVocabOrb[];
@@ -240,6 +350,8 @@ export const COURSE_THEMES: Record<number, CourseTheme> = {
   },
 };
 
+const CHOICE_WALL_COLORS = ["#2563eb", "#db2777", "#d97706", "#7c3aed"];
+
 function getStationForLevel(level: number): GrammarStationSpec {
   const clamped = Math.max(1, Math.min(GERMAN_GRAMMAR_STATIONS.length, Math.trunc(level)));
   return GERMAN_GRAMMAR_STATIONS[clamped - 1];
@@ -279,6 +391,9 @@ class CourseBuilder {
   public readonly obstacles: CourseObstacle[] = [];
   public readonly enemies: CourseEnemy[] = [];
   public readonly gates: CourseQuestionGate[] = [];
+  public readonly choiceWalls: CourseChoiceWall[] = [];
+  public readonly wordSwitches: CourseWordSwitch[] = [];
+  public readonly climbZones: CourseClimbZone[] = [];
   public readonly collectibles: CourseCollectible[] = [];
   public readonly tntCrates: CourseTntCrate[] = [];
   public readonly vocabOrbs: CourseVocabOrb[] = [];
@@ -294,7 +409,7 @@ class CourseBuilder {
   constructor(level: number) {
     this.station = getStationForLevel(level);
     this.lvl = this.station.level;
-    this.speedScale = 0.92 + (this.lvl - 1) * 0.12;
+    this.speedScale = 0.94 + (this.lvl - 1) * 0.1;
     this.waypoints.push({ x: 0, y: 0, z: 0, yaw: 0, cumDist: 0 });
   }
 
@@ -318,9 +433,9 @@ class CourseBuilder {
     this.recordWaypoint(this.x, this.y, this.z, this.yaw);
   }
 
-  public addStartPlaza(width = 11.5, length = 14): void {
+  public addStartPlaza(width = 21.0, length = 18.0): void {
     const { fx, fz } = forwardVec(this.yaw);
-    const centerOffset = length * 0.5 - 5;
+    const centerOffset = length * 0.5 - 6;
     this.platforms.push({
       id: this.uid("start"),
       kind: "static",
@@ -329,15 +444,15 @@ class CourseBuilder {
       z: this.z + fz * centerOffset,
       width,
       length,
-      thickness: 2.0,
+      thickness: 2.2,
       yaw: this.yaw,
     });
-    this.advance(length - 5, 0);
+    this.advance(length - 6, 0);
   }
 
   public addStraight(
     length: number,
-    width: number,
+    width = 15.0,
     opts?: { gapBefore?: number; riseBefore?: number },
   ): CoursePlatform {
     if (opts?.gapBefore || opts?.riseBefore) {
@@ -354,7 +469,7 @@ class CourseBuilder {
       z: cz,
       width,
       length,
-      thickness: 1.5,
+      thickness: 1.65,
       yaw: this.yaw,
     };
     this.platforms.push(plat);
@@ -362,7 +477,320 @@ class CourseBuilder {
     return plat;
   }
 
-  public addTurn(deltaYaw: number, hubSize = 8.8, gapBefore = 0): void {
+  public addIceLane(length = 18, width = 14.5, gapBefore = 0): CoursePlatform {
+    if (gapBefore > 0) this.advance(gapBefore, 0);
+    const { fx, fz } = forwardVec(this.yaw);
+    const cx = this.x + fx * (length * 0.5);
+    const cz = this.z + fz * (length * 0.5);
+    const plat: CoursePlatform = {
+      id: this.uid("ice"),
+      kind: "ice",
+      x: cx,
+      y: this.y,
+      z: cz,
+      width,
+      length,
+      thickness: 1.6,
+      yaw: this.yaw,
+      friction: 0.14,
+      colorOverride: "#b7ecff",
+    };
+    this.platforms.push(plat);
+    this.addStarRowOnSegment(cx, this.y, cz, this.yaw, -length * 0.35, length * 0.35, 3, -3.5);
+    this.addStarRowOnSegment(cx, this.y, cz, this.yaw, -length * 0.35, length * 0.35, 3, 3.5);
+    this.advance(length, 0);
+    return plat;
+  }
+
+  public addConveyorLane(length = 18, width = 14.5, conveyorSpeed = 5.5, gapBefore = 0): CoursePlatform {
+    if (gapBefore > 0) this.advance(gapBefore, 0);
+    const { fx, fz } = forwardVec(this.yaw);
+    const cx = this.x + fx * (length * 0.5);
+    const cz = this.z + fz * (length * 0.5);
+    const plat: CoursePlatform = {
+      id: this.uid("conv"),
+      kind: "conveyor",
+      x: cx,
+      y: this.y,
+      z: cz,
+      width,
+      length,
+      thickness: 1.65,
+      yaw: this.yaw,
+      conveyorSpeed,
+    };
+    this.platforms.push(plat);
+    this.addStarRowOnSegment(cx, this.y, cz, this.yaw, -length * 0.32, length * 0.32, 3, 0);
+    this.advance(length, 0);
+    return plat;
+  }
+
+  public addSeesawBridge(
+    count = 2,
+    width = 16.0,
+    length = 11.2,
+    tiltAmp = 0.25,
+    tiltSpeed = 1.3,
+    gap = 2.2,
+  ): void {
+    this.advance(gap, 0.15);
+    for (let i = 0; i < count; i++) {
+      const { fx, fz } = forwardVec(this.yaw);
+      const cx = this.x + fx * (length * 0.5);
+      const cz = this.z + fz * (length * 0.5);
+      this.platforms.push({
+        id: this.uid("seesaw"),
+        kind: "seesaw",
+        x: cx,
+        y: this.y,
+        z: cz,
+        width,
+        length,
+        thickness: 1.2,
+        yaw: this.yaw,
+        friction: 0.18,
+        tiltAmp,
+        tiltSpeed: tiltSpeed * this.speedScale,
+        tiltPhase: i * 1.6,
+      });
+      this.addStarAt(cx, this.y + 0.55, cz);
+      this.advance(length + gap, 0);
+    }
+  }
+
+  /** Narrow choke-point balance bridge ("Engstelle") with optional center hazard. */
+  public addChokeBridge(
+    length = 18.0,
+    narrowWidth = 4.4,
+    opts?: { gapBefore?: number; spinner?: boolean; bumpers?: boolean },
+  ): CoursePlatform {
+    if (opts?.gapBefore) this.advance(opts.gapBefore, 0);
+    const { fx, fz } = forwardVec(this.yaw);
+    const cx = this.x + fx * (length * 0.5);
+    const cz = this.z + fz * (length * 0.5);
+    const plat: CoursePlatform = {
+      id: this.uid("choke"),
+      kind: "static",
+      x: cx,
+      y: this.y,
+      z: cz,
+      width: narrowWidth,
+      length,
+      thickness: 1.5,
+      yaw: this.yaw,
+      colorOverride: "#f4d38c",
+    };
+    this.platforms.push(plat);
+    this.addStarRowOnSegment(cx, this.y, cz, this.yaw, -length * 0.35, length * 0.35, 3, 0);
+    if (opts?.spinner) {
+      this.addSpinnerAt(cx, this.y, cz, narrowWidth * 0.95, 1.95, 0.4);
+    }
+    if (opts?.bumpers) {
+      this.addBumperPairAt(cx, this.y, cz, this.yaw, narrowWidth * 0.32, 3.2, 22.0);
+    }
+    this.advance(length, 0);
+    return plat;
+  }
+
+  /**
+   * Dead-Cells-style 2D Side-View Vertical Climbing Wall!
+   * Transitions camera laterally so players scale vertical ledges, trampolines & elevators,
+   * then smoothly restores the 3D chase camera upon reaching the summit landing.
+   */
+  public addVerticalClimbTower(riseTotal = 16.0): CoursePlatform {
+    const startLanding = this.addStraight(9.0, 12.0, { gapBefore: 1.6 });
+    const { fx, fz } = forwardVec(this.yaw);
+    const zoneStartX = this.x;
+    const zoneStartZ = this.z;
+    const baseY = this.y;
+
+    // Step 1: Base trampoline launch ledge
+    const ledge1Len = 9.0;
+    const ledge1 = {
+      id: this.uid("climb1"),
+      kind: "static" as const,
+      x: this.x + fx * (ledge1Len * 0.5),
+      y: this.y,
+      z: this.z + fz * (ledge1Len * 0.5),
+      width: 6.4,
+      length: ledge1Len,
+      thickness: 1.4,
+      yaw: this.yaw,
+      colorOverride: "#cbd5e1",
+    };
+    this.platforms.push(ledge1);
+    this.obstacles.push({
+      id: this.uid("clpad1"),
+      kind: "jumppad",
+      x: this.x + fx * (ledge1Len - 2.4),
+      y: this.y,
+      z: this.z + fz * (ledge1Len - 2.4),
+      yaw: this.yaw,
+      width: 4.4,
+      length: 3.8,
+      jumpVy: 19.8,
+      forwardBoost: 9.2,
+    });
+    this.advance(ledge1Len + 1.8, 4.2);
+
+    // Step 2: Second high stone ledge with enemy + TNT crate
+    const ledge2Len = 11.0;
+    const l2x = this.x + fx * (ledge2Len * 0.5);
+    const l2z = this.z + fz * (ledge2Len * 0.5);
+    const ledge2: CoursePlatform = {
+      id: this.uid("climb2"),
+      kind: "static",
+      x: l2x,
+      y: this.y,
+      z: l2z,
+      width: 6.4,
+      length: ledge2Len,
+      thickness: 1.4,
+      yaw: this.yaw,
+      colorOverride: "#cbd5e1",
+    };
+    this.platforms.push(ledge2);
+    this.addEnemyAt("hopper_slime", l2x, this.y, l2z, this.yaw, {
+      patrolAxis: "forward",
+      patrolSpan: 3.2,
+      speed: 1.65,
+    });
+    this.addTntCrateAt(ledge2, { lateral: 0, forward: 2.8 });
+    this.advance(ledge2Len + 1.8, 3.6);
+
+    // Step 3: Vertical moving elevator lift
+    const elevLen = 8.0;
+    const ex = this.x + fx * (elevLen * 0.5);
+    const ez = this.z + fz * (elevLen * 0.5);
+    this.platforms.push({
+      id: this.uid("clelev"),
+      kind: "moving",
+      x: ex,
+      y: this.y + 1.6,
+      z: ez,
+      width: 6.4,
+      length: elevLen,
+      thickness: 1.3,
+      yaw: this.yaw,
+      moveAxis: "y",
+      moveAmp: 2.4,
+      moveSpeed: 1.55 * this.speedScale,
+      movePhase: 0,
+    });
+    this.addStarAt(ex, this.y + 3.2, ez);
+    this.advance(elevLen + 1.8, 3.8);
+
+    // Step 4: Trampoline boost ledge up to final high wall tier
+    const ledge4Len = 9.0;
+    const l4x = this.x + fx * (ledge4Len * 0.5);
+    const l4z = this.z + fz * (ledge4Len * 0.5);
+    this.platforms.push({
+      id: this.uid("climb4"),
+      kind: "ice",
+      x: l4x,
+      y: this.y,
+      z: l4z,
+      width: 6.4,
+      length: ledge4Len,
+      thickness: 1.4,
+      yaw: this.yaw,
+      friction: 0.16,
+      colorOverride: "#b7ecff",
+    });
+    this.obstacles.push({
+      id: this.uid("clpad2"),
+      kind: "jumppad",
+      x: this.x + fx * (ledge4Len - 2.4),
+      y: this.y,
+      z: this.z + fz * (ledge4Len - 2.4),
+      yaw: this.yaw,
+      width: 4.4,
+      length: 3.8,
+      jumpVy: 20.4,
+      forwardBoost: 9.6,
+    });
+    const remainingRise = Math.max(3.6, riseTotal - (this.y - baseY));
+    this.advance(ledge4Len + 2.2, remainingRise);
+
+    // Step 5: High Wall Guard Ledge leading onto Summit Plaza
+    const ledge5Len = 9.5;
+    const l5x = this.x + fx * (ledge5Len * 0.5);
+    const l5z = this.z + fz * (ledge5Len * 0.5);
+    this.platforms.push({
+      id: this.uid("climb5"),
+      kind: "static",
+      x: l5x,
+      y: this.y,
+      z: l5z,
+      width: 6.4,
+      length: ledge5Len,
+      thickness: 1.5,
+      yaw: this.yaw,
+      colorOverride: "#cbd5e1",
+    });
+    this.addStarRowOnSegment(l5x, this.y, l5z, this.yaw, -3, 3, 3, 0);
+    this.advance(ledge5Len, 0);
+
+    const totalLen = Math.hypot(this.x - zoneStartX, this.z - zoneStartZ);
+    const midX = (zoneStartX + this.x) * 0.5;
+    const midZ = (zoneStartZ + this.z) * 0.5;
+    this.climbZones.push({
+      id: this.uid("climbzone"),
+      x: midX,
+      yBase: baseY,
+      yTop: this.y,
+      z: midZ,
+      yaw: this.yaw,
+      length: totalLen,
+      corridorWidth: 6.4,
+    });
+
+    // Summit plaza restores full 3D chase camera!
+    void startLanding;
+    return this.addStraight(11.0, 15.0);
+  }
+
+  public addHexField(
+    rows = 3,
+    cols = 4,
+    hexRadius = 2.35,
+    collapseDelay = 0.56,
+    gapBefore = 2.0,
+  ): void {
+    this.advance(gapBefore, 0.15);
+    const { fx, fz, rx, rz } = forwardVec(this.yaw);
+    const rowSpacing = hexRadius * 1.68;
+    const colSpacing = hexRadius * 1.88;
+    for (let r = 0; r < rows; r++) {
+      const fwd = r * rowSpacing + hexRadius;
+      const stagger = r % 2 === 1 ? colSpacing * 0.38 : -colSpacing * 0.12;
+      for (let c = 0; c < cols; c++) {
+        const lat = (c - (cols - 1) * 0.5) * colSpacing + stagger;
+        const cx = this.x + fx * fwd + rx * lat;
+        const cz = this.z + fz * fwd + rz * lat;
+        this.platforms.push({
+          id: this.uid("hex"),
+          kind: "hex",
+          x: cx,
+          y: this.y,
+          z: cz,
+          width: hexRadius * 2,
+          length: hexRadius * 2,
+          thickness: 0.95,
+          yaw: this.yaw,
+          hexRadius,
+          collapseDelay: Math.max(0.4, collapseDelay - (this.lvl - 1) * 0.02),
+          respawnDelay: 2.55,
+        });
+        if ((r + c) % 3 === 1) {
+          this.addStarAt(cx, this.y, cz);
+        }
+      }
+    }
+    this.advance(rows * rowSpacing + hexRadius + gapBefore, 0);
+  }
+
+  public addTurn(deltaYaw: number, hubSize = 15.5, gapBefore = 0): void {
     if (gapBefore > 0) this.advance(gapBefore, 0);
     const { fx, fz } = forwardVec(this.yaw);
     const cx = this.x + fx * (hubSize * 0.5);
@@ -375,7 +803,7 @@ class CourseBuilder {
       z: cz,
       width: hubSize,
       length: hubSize,
-      thickness: 1.65,
+      thickness: 1.75,
       yaw: this.yaw,
     });
     this.x = cx;
@@ -388,7 +816,7 @@ class CourseBuilder {
     this.recordWaypoint(this.x, this.y, this.z, this.yaw);
   }
 
-  public addRamp(length: number, rise: number, width: number, gapBefore = 0): CoursePlatform {
+  public addRamp(length: number, rise: number, width = 14.5, gapBefore = 0): CoursePlatform {
     if (gapBefore > 0) this.advance(gapBefore, 0);
     const { fx, fz } = forwardVec(this.yaw);
     const cx = this.x + fx * (length * 0.5);
@@ -405,7 +833,7 @@ class CourseBuilder {
       z: cz,
       width,
       length,
-      thickness: 1.5,
+      thickness: 1.65,
       yaw: this.yaw,
     };
     this.platforms.push(plat);
@@ -415,11 +843,11 @@ class CourseBuilder {
 
   public addMovingBridge(
     length: number,
-    width: number,
-    amp: number,
-    speed: number,
+    width = 9.6,
+    amp = 3.2,
+    speed = 1.25,
     phase = 0,
-    gap = 2.6,
+    gap = 2.4,
     dy = 0.15,
   ): CoursePlatform {
     this.advance(gap, dy);
@@ -434,7 +862,7 @@ class CourseBuilder {
       z: cz,
       width,
       length,
-      thickness: 1.25,
+      thickness: 1.3,
       yaw: this.yaw,
       moveAxis: "lateral",
       moveAmp: amp,
@@ -448,10 +876,10 @@ class CourseBuilder {
 
   public addCrumblingStones(
     count: number,
-    size = 3.6,
-    gap = 2.7,
-    zigzagOffset = 1.4,
-    riseEach = 0.25,
+    size = 6.2,
+    gap = 2.2,
+    zigzagOffset = 2.2,
+    riseEach = 0.22,
     collapseDelay = 0.65,
   ): void {
     for (let i = 0; i < count; i++) {
@@ -469,7 +897,7 @@ class CourseBuilder {
         z: cz,
         width: size,
         length: size,
-        thickness: 1.15,
+        thickness: 1.2,
         yaw: this.yaw,
         collapseDelay: Math.max(0.42, collapseDelay - (this.lvl - 1) * 0.03),
         respawnDelay: 2.35,
@@ -482,9 +910,9 @@ class CourseBuilder {
 
   public addCrumblingBridge(
     tiles: number,
-    tileLen = 4.2,
-    width = 4.6,
-    gapBetween = 1.3,
+    tileLen = 5.4,
+    width = 8.4,
+    gapBetween = 1.25,
     collapseDelay = 0.62,
   ): void {
     this.advance(1.8, 0.1);
@@ -500,7 +928,7 @@ class CourseBuilder {
         z: cz,
         width,
         length: tileLen,
-        thickness: 1.1,
+        thickness: 1.15,
         yaw: this.yaw,
         collapseDelay: Math.max(0.42, collapseDelay - (this.lvl - 1) * 0.03),
         respawnDelay: 2.3,
@@ -513,10 +941,10 @@ class CourseBuilder {
 
   public addSteppingStones(
     count: number,
-    size: number,
-    gap: number,
-    zigzagOffset: number,
-    riseEach = 0.25,
+    size = 6.2,
+    gap = 2.4,
+    zigzagOffset = 2.4,
+    riseEach = 0.24,
   ): void {
     for (let i = 0; i < count; i++) {
       this.advance(gap, riseEach);
@@ -533,7 +961,7 @@ class CourseBuilder {
         z: cz,
         width: size,
         length: size,
-        thickness: 1.35,
+        thickness: 1.4,
         yaw: this.yaw,
       });
       this.addStarAt(cx, this.y, cz);
@@ -543,9 +971,9 @@ class CourseBuilder {
   }
 
   public addSplitLanes(
-    length: number,
-    laneWidth: number,
-    laneOffset: number,
+    length = 18,
+    laneWidth = 6.6,
+    laneOffset = 5.4,
     withBridge = true,
   ): { leftX: number; leftZ: number; rightX: number; rightZ: number } {
     this.advance(2.2, 0);
@@ -566,7 +994,7 @@ class CourseBuilder {
       z: lz,
       width: laneWidth,
       length,
-      thickness: 1.4,
+      thickness: 1.5,
       yaw: this.yaw,
     });
     this.platforms.push({
@@ -577,7 +1005,7 @@ class CourseBuilder {
       z: rightZ,
       width: laneWidth,
       length,
-      thickness: 1.4,
+      thickness: 1.5,
       yaw: this.yaw,
     });
 
@@ -588,42 +1016,42 @@ class CourseBuilder {
         x: cx,
         y: this.y,
         z: cz,
-        width: laneOffset * 2 - laneWidth + 1.4,
-        length: 4.8,
-        thickness: 1.3,
+        width: Math.max(4.6, laneOffset * 2 - laneWidth + 2.2),
+        length: 6.2,
+        thickness: 1.4,
         yaw: this.yaw,
       });
     }
 
-    this.addStarRowOnSegment(lx, this.y, lz, this.yaw, -length * 0.35, length * 0.35, 2);
-    this.addStarRowOnSegment(rightX, this.y, rightZ, this.yaw, -length * 0.35, length * 0.35, 2);
+    this.addStarRowOnSegment(lx, this.y, lz, this.yaw, -length * 0.35, length * 0.35, 3);
+    this.addStarRowOnSegment(rightX, this.y, rightZ, this.yaw, -length * 0.35, length * 0.35, 3);
 
     this.advance(length + 2.2, 0);
     return { leftX: lx, leftZ: lz, rightX, rightZ };
   }
 
   public addJumpPadVault(
-    launchLen = 7.5,
-    launchWidth = 8.0,
-    gapLen = 8.2,
+    launchLen = 9.0,
+    launchWidth = 14.5,
+    gapLen = 8.4,
     riseY = 2.4,
-    landingLen = 8.5,
-    landingWidth = 8.4,
-    jumpVy = 18.6,
+    landingLen = 10.5,
+    landingWidth = 15.0,
+    jumpVy = 18.8,
   ): CoursePlatform {
     const launchPlat = this.addStraight(launchLen, launchWidth);
     const { fx, fz } = forwardVec(this.yaw);
     this.obstacles.push({
       id: this.uid("jpad"),
       kind: "jumppad",
-      x: launchPlat.x + fx * (launchLen * 0.5 - 2.1),
+      x: launchPlat.x + fx * (launchLen * 0.5 - 2.6),
       y: launchPlat.y,
-      z: launchPlat.z + fz * (launchLen * 0.5 - 2.1),
+      z: launchPlat.z + fz * (launchLen * 0.5 - 2.6),
       yaw: this.yaw,
-      width: 3.5,
-      length: 3.5,
+      width: 6.2,
+      length: 4.8,
       jumpVy,
-      forwardBoost: 12.6,
+      forwardBoost: 13.0,
     });
     for (let i = 0; i < 3; i++) {
       const t = (i + 1) / 4;
@@ -640,7 +1068,7 @@ class CourseBuilder {
     return this.addStraight(landingLen, landingWidth);
   }
 
-  public addSpinnerAt(x: number, y: number, z: number, armRadius = 3.8, speed = 1.65, phase = 0): void {
+  public addSpinnerAt(x: number, y: number, z: number, armRadius = 6.2, speed = 1.65, phase = 0): void {
     this.obstacles.push({
       id: this.uid("spin"),
       kind: "spinner",
@@ -648,8 +1076,8 @@ class CourseBuilder {
       y,
       z,
       armRadius,
-      armThickness: 0.68,
-      barHeight: 0.64,
+      armThickness: 0.85,
+      barHeight: 0.72,
       speed: speed * this.speedScale,
       phase,
     });
@@ -663,13 +1091,55 @@ class CourseBuilder {
       y,
       z,
       yaw,
-      pivotHeight: 5.2,
-      armLength: 4.15,
+      pivotHeight: 6.75,
+      armLength: 4.9,
       swingAmp: 0.96,
-      hammerRadius: 0.96,
+      hammerRadius: 1.25,
       speed: speed * this.speedScale,
       phase,
     });
+  }
+
+  public addPistonAt(
+    cx: number,
+    y: number,
+    cz: number,
+    yaw: number,
+    side: -1 | 1,
+    opts?: { restOffset?: number; strokeDist?: number; speed?: number; phase?: number; knockForce?: number },
+  ): void {
+    this.obstacles.push({
+      id: this.uid("piston"),
+      kind: "piston",
+      x: cx,
+      y,
+      z: cz,
+      yaw,
+      side,
+      restOffset: opts?.restOffset ?? 7.4,
+      strokeDist: opts?.strokeDist ?? 8.6,
+      width: 2.6,
+      length: 3.0,
+      height: 2.4,
+      speed: (opts?.speed ?? 2.05) * this.speedScale,
+      phase: opts?.phase ?? (side < 0 ? 0 : Math.PI),
+      knockForce: opts?.knockForce ?? 25.0,
+    });
+  }
+
+  public addPistonGauntlet(plat: CoursePlatform, count = 2): void {
+    const yaw = plat.yaw || 0;
+    const { fx, fz } = forwardVec(yaw);
+    const halfTrack = Math.max(6.2, plat.width * 0.5 + 0.15);
+    for (let i = 0; i < count; i++) {
+      const t = count === 1 ? 0 : (i / (count - 1) - 0.5) * (plat.length * 0.52);
+      const side: -1 | 1 = i % 2 === 0 ? -1 : 1;
+      this.addPistonAt(plat.x + fx * t, plat.y, plat.z + fz * t, yaw, side, {
+        restOffset: halfTrack,
+        strokeDist: Math.max(7.8, plat.width * 0.62),
+        phase: i * 1.9,
+      });
+    }
   }
 
   public addBumperPairAt(
@@ -677,9 +1147,9 @@ class CourseBuilder {
     y: number,
     cz: number,
     yaw: number,
-    lateral = 2.2,
-    zStagger = 1.6,
-    bounce = 12.5,
+    lateral = 3.8,
+    zStagger = 2.4,
+    bounce = 21.5,
   ): void {
     const { fx, fz, rx, rz } = forwardVec(yaw);
     this.obstacles.push({
@@ -688,7 +1158,7 @@ class CourseBuilder {
       x: cx - rx * lateral + fx * zStagger,
       y,
       z: cz - rz * lateral + fz * zStagger,
-      radius: 1.0,
+      radius: 1.45,
       bounceForce: bounce,
     });
     this.obstacles.push({
@@ -697,7 +1167,7 @@ class CourseBuilder {
       x: cx + rx * lateral - fx * zStagger,
       y,
       z: cz + rz * lateral - fz * zStagger,
-      radius: 1.0,
+      radius: 1.45,
       bounceForce: bounce,
     });
   }
@@ -710,34 +1180,39 @@ class CourseBuilder {
       y,
       z,
       yaw,
-      width: 3.1,
-      length: 3.3,
+      width: 5.2,
+      length: 4.2,
     });
   }
 
   public addEnemyAt(
-    kind: "patrol_bot" | "charger_beetle",
+    kind: "patrol_bot" | "charger_beetle" | "hopper_slime" | "roller_golem",
     x: number,
     y: number,
     z: number,
     yaw: number,
     opts?: { patrolAxis?: "lateral" | "forward"; patrolSpan?: number; speed?: number; phase?: number; knockForce?: number },
   ): void {
-    const isCharger = kind === "charger_beetle";
+    const defaults = {
+      patrol_bot: { axis: "lateral" as const, span: 4.4, speed: 1.85, rad: 1.05, h: 1.75, knock: 21.5 },
+      charger_beetle: { axis: "forward" as const, span: 5.4, speed: 1.65, rad: 1.15, h: 1.55, knock: 25.0 },
+      hopper_slime: { axis: "lateral" as const, span: 4.6, speed: 1.55, rad: 1.15, h: 1.55, knock: 22.5 },
+      roller_golem: { axis: "forward" as const, span: 6.0, speed: 1.9, rad: 1.35, h: 2.05, knock: 27.5 },
+    }[kind];
     this.enemies.push({
-      id: this.uid(isCharger ? "beetle" : "bot"),
+      id: this.uid(kind),
       kind,
       x,
       y,
       z,
       yaw,
-      patrolAxis: opts?.patrolAxis || (isCharger ? "forward" : "lateral"),
-      patrolSpan: opts?.patrolSpan ?? (isCharger ? 4.2 : 2.3),
-      speed: (opts?.speed ?? (isCharger ? 1.55 : 1.8)) * this.speedScale,
+      patrolAxis: opts?.patrolAxis || defaults.axis,
+      patrolSpan: opts?.patrolSpan ?? defaults.span,
+      speed: (opts?.speed ?? defaults.speed) * this.speedScale,
       phase: opts?.phase ?? 0,
-      radius: isCharger ? 0.85 : 0.78,
-      height: isCharger ? 1.35 : 1.5,
-      knockForce: opts?.knockForce ?? (isCharger ? 13.8 : 11.8),
+      radius: defaults.rad,
+      height: defaults.h,
+      knockForce: opts?.knockForce ?? defaults.knock,
     });
   }
 
@@ -745,7 +1220,7 @@ class CourseBuilder {
     this.collectibles.push({
       id: this.uid("star"),
       x,
-      y: y + 0.85,
+      y: y + 0.9,
       z,
     });
   }
@@ -768,8 +1243,8 @@ class CourseBuilder {
       y: surfY,
       z: plat.z + fz * fwd + rz * lat,
       yaw,
-      size: 1.4,
-      height: 1.15,
+      size: 1.75,
+      height: 1.45,
       countdownSec: opts?.countdownSec ?? 10,
       platformId: plat.id,
     });
@@ -792,7 +1267,7 @@ class CourseBuilder {
     this.vocabOrbs.push({
       id: spec.id,
       x: plat.x + fx * fwd + rx * lat,
-      y: surfY + 1.25,
+      y: surfY + 1.3,
       z: plat.z + fz * fwd + rz * lat,
       termDe: spec.termDe,
       meaningEn: spec.meaningEn,
@@ -818,18 +1293,25 @@ class CourseBuilder {
       this.collectibles.push({
         id: this.uid("srow"),
         x: cx + fx * fwd + rx * lateral,
-        y: y + 0.85,
+        y: y + 0.9,
         z: cz + fz * fwd + rz * lateral,
       });
     }
   }
 
-  public addQuestionGate(gateIndex: number, width = 9.8, length = 7.4, gapBefore = 1.6): CoursePlatform {
+  public addQuestionGate(
+    gateIndex: number,
+    width = 16.5,
+    length = 8.4,
+    gapBefore = 1.6,
+    interactionMode: GateInteractionMode = "modal",
+  ): CoursePlatform {
     if (gapBefore > 0) this.advance(gapBefore, 0);
     const { fx, fz } = forwardVec(this.yaw);
     const cx = this.x + fx * (length * 0.5);
     const cz = this.z + fz * (length * 0.5);
     const platId = `l${this.lvl}-cp${gateIndex + 1}`;
+    const task = this.station.tasks[gateIndex];
     const plat: CoursePlatform = {
       id: platId,
       kind: "checkpoint",
@@ -838,27 +1320,176 @@ class CourseBuilder {
       z: cz,
       width,
       length,
-      thickness: 1.8,
+      thickness: 1.9,
       yaw: this.yaw,
       gateIndex,
     };
     this.platforms.push(plat);
     this.gates.push({
       index: gateIndex,
-      taskId: this.station.tasks[gateIndex]?.id || `l${this.lvl}-t${gateIndex + 1}`,
+      taskId: task?.id || `l${this.lvl}-t${gateIndex + 1}`,
       x: cx,
       y: this.y,
       z: cz,
       yaw: this.yaw,
-      width: Math.min(width - 1.4, 8.6),
+      width: Math.min(width - 1.5, 15.0),
       platformId: platId,
       progressPct: 0,
+      interactionMode,
+      promptDe: task?.promptDe,
+      options: task?.kind === "choice" ? task.options : undefined,
     });
     this.advance(length, 0);
     return plat;
   }
 
-  public addFinishCrown(width = 13.0, length = 12.0): { x: number; y: number; z: number; yaw: number; width: number } {
+  /**
+   * SAMR Modification (M): Destructible 3D Answer Walls right inside the raceway!
+   * Runners read the overhead German sentence prompt and smash straight through the matching door panel.
+   */
+  public addChoiceWallGate(gateIndex: number, width = 16.5, length = 9.0, gapBefore = 1.6): CoursePlatform {
+    const task = this.station.tasks[gateIndex];
+    if (!task || task.kind !== "choice") {
+      return this.addQuestionGate(gateIndex, width, length, gapBefore, "modal");
+    }
+    const plat = this.addQuestionGate(gateIndex, width, length, gapBefore, "choice_wall");
+    const gate = this.gates[this.gates.length - 1];
+    const evalMeta = evaluateTaskAnswer(this.station.id, task.id, task.correctAnswer);
+    const explanationDe = evalMeta.ok ? evalMeta.explanationDe : task.explanation;
+    const explanationEn = evalMeta.ok ? evalMeta.explanation : task.explanation;
+    const hintDe = task.promptHint;
+
+    const totalWidth = Math.min(gate.width - 0.6, 14.4);
+    const count = Math.max(2, task.options.length);
+    const slotW = totalWidth / count;
+    const panelW = slotW - 0.34;
+    const panels: CourseChoiceWallPanel[] = (task as GrammarTaskChoice).options.map((opt, idx) => ({
+      id: `${task.id}-panel-${idx}`,
+      optionText: opt,
+      isCorrect: opt.trim().toLowerCase() === task.correctAnswer.trim().toLowerCase(),
+      colorHex: CHOICE_WALL_COLORS[idx % CHOICE_WALL_COLORS.length],
+      localX: (idx - (count - 1) * 0.5) * slotW,
+      width: panelW,
+    }));
+
+    this.choiceWalls.push({
+      id: this.uid("cwall"),
+      gateIndex,
+      taskId: task.id,
+      promptDe: task.promptDe,
+      hintDe,
+      hintEn: task.promptHint,
+      explanationDe,
+      explanationEn,
+      correctAnswer: task.correctAnswer,
+      x: gate.x,
+      y: gate.y,
+      z: gate.z,
+      yaw: gate.yaw,
+      totalWidth,
+      height: 3.7,
+      panels,
+    });
+    return plat;
+  }
+
+  /**
+   * SAMR Modification (M): Physical Sentence-Bridge Courtyard & Gap!
+   * Runners step onto giant German word pressure plates in the right grammatical sequence
+   * to construct the emerald bridge segment by segment across a chasm up to Gate 10.
+   */
+  public addWordBridgeGate(gateIndex = 9, gapBefore = 1.6): CoursePlatform {
+    const task = this.station.tasks[gateIndex];
+    if (!task || task.kind !== "word_order") {
+      return this.addQuestionGate(gateIndex, 16.5, 8.4, gapBefore, "modal");
+    }
+    const woTask = task as GrammarTaskWordOrder;
+
+    // 1) Courtyard with giant floor word pressure plates
+    const courtLen = 15.0;
+    const courtWidth = 18.5;
+    const courtyard = this.addStraight(courtLen, courtWidth, { gapBefore });
+    courtyard.colorOverride = "#f5efe0";
+
+    const evalMeta = evaluateTaskAnswer(this.station.id, woTask.id, woTask.correctOrder);
+    const explanationDe = evalMeta.ok ? evalMeta.explanationDe : woTask.explanation;
+    const explanationEn = evalMeta.ok ? evalMeta.explanation : woTask.explanation;
+
+    const { fx, fz, rx, rz } = forwardVec(this.yaw);
+    const tileCount = woTask.tiles.length;
+    const cols = Math.ceil(tileCount / 2);
+    const plates: CourseWordSwitchPlate[] = woTask.tiles.map((word, idx) => {
+      const row = Math.floor(idx / cols);
+      const col = idx % cols;
+      const colsInRow = row === 0 ? cols : tileCount - cols;
+      const latSpacing = 4.9;
+      const fwdSpacing = 5.4;
+      const lat = (col - (colsInRow - 1) * 0.5) * latSpacing;
+      const fwd = (row - 0.5) * fwdSpacing;
+      const expectedIndices: number[] = [];
+      woTask.correctOrder.forEach((cw, ci) => {
+        if (cw.toLowerCase() === word.toLowerCase()) expectedIndices.push(ci);
+      });
+      return {
+        id: `${woTask.id}-sw-${idx}`,
+        word,
+        expectedIndices,
+        x: courtyard.x + fx * fwd + rx * lat,
+        y: courtyard.y,
+        z: courtyard.z + fz * fwd + rz * lat,
+        yaw: this.yaw,
+        width: 3.3,
+        length: 2.7,
+      };
+    });
+
+    this.wordSwitches.push({
+      id: this.uid("wswitch"),
+      gateIndex,
+      taskId: woTask.id,
+      promptDe: woTask.promptDe,
+      hintDe: woTask.promptHint,
+      hintEn: woTask.promptHint,
+      explanationDe,
+      explanationEn,
+      correctOrder: [...woTask.correctOrder],
+      courtyardX: courtyard.x,
+      courtyardY: courtyard.y,
+      courtyardZ: courtyard.z,
+      yaw: this.yaw,
+      plates,
+    });
+
+    // 2) Chasm spanned by sequential bridge_segment planks unlocked by stepping word switches
+    const chasmLen = 12.6;
+    const segCount = Math.max(1, woTask.correctOrder.length);
+    const segLen = chasmLen / segCount + 0.25;
+    this.advance(0.6, 0);
+    for (let s = 0; s < segCount; s++) {
+      const segDir = forwardVec(this.yaw);
+      const segCenterFwd = (s + 0.5) * (chasmLen / segCount);
+      this.platforms.push({
+        id: `${woTask.id}-bseg-${s}`,
+        kind: "bridge_segment",
+        x: this.x + segDir.fx * segCenterFwd,
+        y: this.y,
+        z: this.z + segDir.fz * segCenterFwd,
+        width: 9.6,
+        length: segLen,
+        thickness: 0.9,
+        yaw: this.yaw,
+        bridgeStepIndex: s,
+        taskId: woTask.id,
+        colorOverride: "#5ef28c",
+      });
+    }
+    this.advance(chasmLen + 0.6, 0);
+
+    // 3) Landing plaza holding Gate 10
+    return this.addQuestionGate(gateIndex, 16.5, 8.6, 0.2, "word_bridge");
+  }
+
+  public addFinishCrown(width = 22.0, length = 15.0): { x: number; y: number; z: number; yaw: number; width: number } {
     this.advance(2.2, 0);
     const { fx, fz } = forwardVec(this.yaw);
     const cx = this.x + fx * (length * 0.5);
@@ -871,7 +1502,7 @@ class CourseBuilder {
       z: cz,
       width,
       length,
-      thickness: 2.4,
+      thickness: 2.6,
       yaw: this.yaw,
     });
     this.advance(length * 0.5, 0);
@@ -880,7 +1511,7 @@ class CourseBuilder {
       y: this.y,
       z: cz,
       yaw: this.yaw,
-      width: Math.min(width - 2.4, 10.2),
+      width: Math.min(width - 3.0, 17.5),
     };
   }
 
@@ -907,10 +1538,13 @@ class CourseBuilder {
       obstacles: this.obstacles,
       enemies: this.enemies,
       gates: this.gates,
+      choiceWalls: this.choiceWalls,
+      wordSwitches: this.wordSwitches,
+      climbZones: this.climbZones,
       collectibles: this.collectibles,
       tntCrates: this.tntCrates,
       vocabOrbs: this.vocabOrbs,
-      voidY: -10.5,
+      voidY: -14.0,
     };
   }
 }
@@ -920,380 +1554,129 @@ export function buildRunnerCourse(level: number): RunnerCourse {
   const theme = COURSE_THEMES[b.lvl] || COURSE_THEMES[1];
   const HALF_PI = Math.PI / 2;
 
-  b.addStartPlaza(11.5, 14);
+  b.addStartPlaza(21.0, 18.0);
 
   const levelOrbs = VOCAB_ORBS_BY_LEVEL[b.lvl] || [];
+  const monsterCycle: Array<"patrol_bot" | "charger_beetle" | "hopper_slime" | "roller_golem"> = [
+    "patrol_bot",
+    "charger_beetle",
+    "hopper_slime",
+    "roller_golem",
+  ];
 
-  if (b.lvl === 1) {
-    // Level 1 (Artikel-Tor): Serpentine 10-gate course with ramps, jump pads, crumbling stones, TNT crates & patrol bots!
-    const p0 = b.addStraight(12, 8.2);
-    b.addSpinnerAt(p0.x, p0.y, p0.z, 3.6, 1.45, 0.2);
-    b.addStarRowOnSegment(p0.x, p0.y, p0.z, b.yaw, -4, 4, 2, 2.2);
-    b.addTntCrateAt(p0, { lateral: -2.2, forward: -3.2 });
-    b.addVocabOrbAt(levelOrbs[0], p0, { lateral: 2.3, forward: 2.8 });
-    b.addQuestionGate(0); // Facing North
+  // Shared helper to craft 3x longer ~52-66m sections between every gate with varied monsters, TNT, traps, & choke points
+  const addMegaGauntlet = (
+    gateSlot: number,
+    variant: number,
+    opts?: { includeTnt?: boolean; orb?: VocabOrbSpec; climbTower?: boolean },
+  ) => {
+    const enemyA = monsterCycle[(b.lvl + gateSlot) % monsterCycle.length];
+    const enemyB = monsterCycle[(b.lvl + gateSlot + 1) % monsterCycle.length];
+    const enemyC = monsterCycle[(b.lvl + gateSlot + 2) % monsterCycle.length];
 
-    b.addTurn(-HALF_PI, 9.0); // Right -> East (+X)
-    const p1 = b.addRamp(11, 1.5, 7.6);
-    b.addBoostAt(p1.x, (p1.yStart! + p1.yEnd!) * 0.5, p1.z, p1.yaw!);
-    const e1 = b.addStraight(11, 7.2, { gapBefore: 2.2 });
-    b.addEnemyAt("patrol_bot", e1.x, e1.y, e1.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.2, speed: 1.65 });
-    b.addQuestionGate(1);
+    if (opts?.climbTower) {
+      const pre = b.addStraight(18, 15.0);
+      b.addSpinnerAt(pre.x, pre.y, pre.z, 6.0, 1.65, 0.2);
+      b.addEnemyAt(enemyA, pre.x, pre.y, pre.z, b.yaw, { speed: 1.75 });
+      const summit = b.addVerticalClimbTower(16.0);
+      b.addEnemyAt(enemyB, summit.x, summit.y, summit.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 4.0 });
+      if (opts.orb) b.addVocabOrbAt(opts.orb, summit, { lateral: -3.5, forward: 2.0 });
+      return;
+    }
 
-    b.addCrumblingStones(3, 3.9, 2.3, 1.2, 0.2, 0.72);
-    b.addQuestionGate(2);
+    if (variant === 0) {
+      const sA = b.addStraight(22, 15.0);
+      b.addSpinnerAt(sA.x, sA.y, sA.z, 6.2, 1.55, 0.2);
+      b.addEnemyAt(enemyA, sA.x, sA.y, sA.z, b.yaw, { patrolSpan: 4.6 });
+      if (opts?.includeTnt) b.addTntCrateAt(sA, { lateral: -4.2, forward: -4.5 });
+      const ch = b.addChokeBridge(18, 4.4, { gapBefore: 1.6, bumpers: true });
+      const sB = b.addIceLane(20, 15.0, 1.6);
+      b.addPendulumAt(sB.x, sB.y, sB.z, b.yaw, 0.4);
+      b.addEnemyAt(enemyB, sB.x, sB.y, sB.z, b.yaw, { patrolSpan: 4.8 });
+      if (opts?.orb) b.addVocabOrbAt(opts.orb, ch, { lateral: 0, forward: 3.5 });
+    } else if (variant === 1) {
+      const rA = b.addRamp(15, 1.8, 15.0);
+      b.addBoostAt(rA.x, (rA.yStart! + rA.yEnd!) * 0.5, rA.z, rA.yaw!);
+      const conv = b.addConveyorLane(20, 15.0, b.lvl % 2 === 0 ? 5.6 : -5.0, 1.4);
+      b.addPistonGauntlet(conv, 3);
+      b.addEnemyAt(enemyA, conv.x, conv.y, conv.z, b.yaw, { patrolSpan: 4.4 });
+      if (opts?.includeTnt) b.addTntCrateAt(conv, { lateral: 4.2, forward: -4.2 });
+      const sC = b.addStraight(18, 15.0, { gapBefore: 1.6 });
+      b.addBumperPairAt(sC.x, sC.y, sC.z, b.yaw, 3.8, 2.5, 22.0);
+      b.addEnemyAt(enemyB, sC.x, sC.y, sC.z, b.yaw, { patrolSpan: 4.8 });
+      if (opts?.orb) b.addVocabOrbAt(opts.orb, sC, { lateral: -3.8, forward: 3.0 });
+    } else if (variant === 2) {
+      b.addSeesawBridge(2, 16.0, 11.2, 0.25, 1.3, 2.2);
+      const ch = b.addChokeBridge(18, 4.2, { gapBefore: 1.8, spinner: true });
+      b.addTntCrateAt(ch, { lateral: 0, forward: -4.8 });
+      const cr = b.addStraight(18, 15.0, { gapBefore: 1.8 });
+      b.addEnemyAt(enemyA, cr.x, cr.y, cr.z, b.yaw, { patrolSpan: 4.5 });
+      b.addEnemyAt(enemyC, cr.x, cr.y, cr.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.8, phase: 1.4 });
+      if (opts?.orb) b.addVocabOrbAt(opts.orb, cr, { lateral: 4.0, forward: 3.2 });
+    } else if (variant === 3) {
+      const lanes = b.addSplitLanes(24, 6.2, 5.4);
+      b.addBoostAt(lanes.leftX, b.y, lanes.leftZ, b.yaw);
+      b.addEnemyAt(enemyA, lanes.leftX, b.y, lanes.leftZ, b.yaw, { patrolSpan: 2.0 });
+      b.addPendulumAt(lanes.rightX, b.y, lanes.rightZ, b.yaw, 0.6);
+      b.addEnemyAt(enemyB, lanes.rightX, b.y, lanes.rightZ, b.yaw, { patrolAxis: "forward", patrolSpan: 5.5 });
+      const ice = b.addIceLane(18, 15.0, 1.6);
+      b.addSpinnerAt(ice.x, ice.y, ice.z, 6.2, -1.8, 0.5);
+      if (opts?.includeTnt) b.addTntCrateAt(ice, { lateral: -4.2, forward: 4.2 });
+      if (opts?.orb) b.addVocabOrbAt(opts.orb, ice, { lateral: 4.2, forward: -4.0 });
+      b.addMovingBridge(11.0, 9.8, 3.8, 1.35, 0.4, 1.8, 0.1);
+    } else {
+      b.addHexField(4, 4, 2.35, 0.56, 2.0);
+      const land = b.addJumpPadVault(10.0, 15.0, 8.8, 2.5, 16.0, 15.0, 19.2);
+      b.addPistonGauntlet(land, 2);
+      b.addEnemyAt(enemyA, land.x, land.y, land.z, b.yaw, { patrolSpan: 4.2 });
+      if (opts?.includeTnt) b.addTntCrateAt(land, { lateral: 4.0, forward: 3.6 });
+      b.addCrumblingBridge(3, 5.4, 8.8, 1.35, 0.64);
+      if (opts?.orb) b.addVocabOrbAt(opts.orb, land, { lateral: -4.0, forward: -3.0 });
+    }
+  };
 
-    b.addTurn(HALF_PI, 9.0); // Left -> North (-Z)
-    const land3 = b.addJumpPadVault(7.5, 8.0, 7.6, 2.2, 9, 8.2, 18.2);
-    b.addVocabOrbAt(levelOrbs[1], land3, { lateral: 0, forward: 1.5 });
-    b.addQuestionGate(3);
+  // Monotonically advancing North/East/West serpentine path so 3x longer sections NEVER self-intersect!
+  const turnPlan: number[] =
+    b.lvl % 2 === 1
+      ? [0, -HALF_PI, HALF_PI, HALF_PI, -HALF_PI, 0, -HALF_PI, HALF_PI, HALF_PI, -HALF_PI]
+      : [0, HALF_PI, -HALF_PI, -HALF_PI, HALF_PI, 0, HALF_PI, -HALF_PI, -HALF_PI, HALF_PI];
 
-    b.addTurn(HALF_PI, 9.0); // Left -> West (-X)
-    const s4 = b.addStraight(13, 7.6);
-    b.addBumperPairAt(s4.x, s4.y, s4.z, b.yaw, 2.1, 1.8, 12);
-    b.addEnemyAt("charger_beetle", s4.x, s4.y, s4.z, b.yaw, { patrolAxis: "forward", patrolSpan: 3.8, speed: 1.4 });
-    b.addTntCrateAt(s4, { lateral: 2.2, forward: -3.5 });
-    b.addQuestionGate(4);
+  const tntGateSlots = new Set([0, 1, 3, 4, 6, 8]);
+  const orbSlots = new Map<number, number>([
+    [0, 0],
+    [4, 1],
+    [8, 2],
+  ]);
+  const climbGateSlot = b.lvl % 2 === 1 ? 5 : 3;
 
-    b.addMovingBridge(9.0, 5.6, 2.4, 1.15, 0, 2.2, 0.15);
-    const s5 = b.addStraight(11, 7.4);
-    b.addEnemyAt("patrol_bot", s5.x, s5.y, s5.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.3, speed: 1.8, phase: 1.1 });
-    b.addQuestionGate(5);
+  for (let gateIdx = 0; gateIdx < 10; gateIdx++) {
+    const tYaw = turnPlan[gateIdx];
+    if (tYaw !== 0) {
+      b.addTurn(tYaw, 16.0);
+    }
 
-    const lanes6 = b.addSplitLanes(15, 3.7, 3.3);
-    b.addPendulumAt(lanes6.leftX, b.y, lanes6.leftZ, b.yaw, 0.3);
-    b.addEnemyAt("patrol_bot", lanes6.rightX, b.y, lanes6.rightZ, b.yaw, { patrolAxis: "lateral", patrolSpan: 1.1, speed: 2.0 });
-    b.addQuestionGate(6);
+    const variant = gateIdx === 1 ? 1 : (gateIdx + b.lvl) % 5;
+    const isClimb = gateIdx === climbGateSlot;
+    const orbIdx = orbSlots.get(gateIdx);
 
-    b.addTurn(-HALF_PI, 9.0); // Right -> North (-Z)
-    b.addCrumblingBridge(3, 4.1, 5.2, 1.35, 0.68);
-    b.addQuestionGate(7);
+    addMegaGauntlet(gateIdx, variant, {
+      includeTnt: tntGateSlots.has(gateIdx),
+      orb: orbIdx !== undefined ? levelOrbs[orbIdx] : undefined,
+      climbTower: isClimb,
+    });
 
-    b.addTurn(-HALF_PI, 9.0); // Right -> East (+X)
-    const s8 = b.addStraight(14, 7.8);
-    b.addSpinnerAt(s8.x, s8.y, s8.z, 3.6, -1.65, 0.6);
-    b.addEnemyAt("charger_beetle", s8.x, s8.y, s8.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.0, speed: 1.55, phase: 0.7 });
-    b.addTntCrateAt(s8, { lateral: -2.1, forward: 3.6 });
-    b.addQuestionGate(8);
-
-    b.addTurn(HALF_PI, 9.0); // Left -> North (-Z)
-    b.addSteppingStones(3, 4.0, 2.5, 1.4, 0.25);
-    const s9 = b.addStraight(11, 8.2);
-    b.addEnemyAt("patrol_bot", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.6, speed: 1.9 });
-    b.addVocabOrbAt(levelOrbs[2], s9, { lateral: -2.3, forward: 2.2 });
-    b.addQuestionGate(9);
-
-    const finR = b.addRamp(11, 1.6, 7.8, 1.8);
-    b.addBoostAt(finR.x, (finR.yStart! + finR.yEnd!) * 0.5, finR.z, finR.yaw!);
-    return b.build(theme);
+    if (gateIdx === 1 || gateIdx === 4 || gateIdx === 7) {
+      b.addChoiceWallGate(gateIdx);
+    } else if (gateIdx === 9) {
+      b.addWordBridgeGate(9);
+    } else {
+      b.addQuestionGate(gateIdx);
+    }
   }
 
-  if (b.lvl === 2) {
-    // Level 2 (Verb-Bäckerei): West-first bakery climb, pendulum gauntlet, TNT crates, beetle chargers & double jump stones
-    const p0 = b.addStraight(12, 7.8);
-    b.addBumperPairAt(p0.x, p0.y, p0.z, b.yaw, 2.1, 1.8, 12.2);
-    b.addVocabOrbAt(levelOrbs[0], p0, { lateral: 0, forward: -3.2 });
-    b.addQuestionGate(0);
-
-    b.addTurn(HALF_PI, 8.8); // Left -> West (-X)
-    const r1 = b.addRamp(12, 1.8, 7.4);
-    b.addPendulumAt(r1.x, (r1.yStart! + r1.yEnd!) * 0.5, r1.z, r1.yaw!, 0.4);
-    const e1 = b.addStraight(11, 7.0);
-    b.addEnemyAt("patrol_bot", e1.x, e1.y, e1.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.2, speed: 1.8 });
-    b.addTntCrateAt(e1, { lateral: 2.0, forward: -2.6 });
-    b.addQuestionGate(1);
-
-    b.addCrumblingStones(3, 3.7, 2.6, 1.4, 0.25, 0.65);
-    b.addQuestionGate(2);
-
-    b.addTurn(-HALF_PI, 8.8); // Right -> North (-Z)
-    const land3 = b.addJumpPadVault(7.2, 7.8, 8.2, 2.5, 9.5, 8.0, 18.6);
-    b.addVocabOrbAt(levelOrbs[1], land3, { lateral: -2.0, forward: 1.5 });
-    b.addQuestionGate(3);
-
-    b.addTurn(-HALF_PI, 8.8); // Right -> East (+X)
-    const s4 = b.addStraight(14, 7.5);
-    b.addSpinnerAt(s4.x, s4.y, s4.z, 3.7, 1.75, 0.3);
-    b.addEnemyAt("charger_beetle", s4.x, s4.y, s4.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.2, speed: 1.6 });
-    b.addTntCrateAt(s4, { lateral: -2.1, forward: 3.4 });
-    b.addQuestionGate(4);
-
-    b.addMovingBridge(9.0, 5.4, 2.6, 1.25, Math.PI * 0.5, 2.3, 0.15);
-    b.addQuestionGate(5);
-
-    const lanes6 = b.addSplitLanes(16, 3.6, 3.3);
-    b.addBoostAt(lanes6.leftX, b.y, lanes6.leftZ, b.yaw);
-    b.addEnemyAt("patrol_bot", lanes6.leftX, b.y, lanes6.leftZ, b.yaw, { patrolAxis: "lateral", patrolSpan: 1.1, speed: 2.0 });
-    b.addPendulumAt(lanes6.rightX, b.y, lanes6.rightZ, b.yaw, 1.1);
-    b.addQuestionGate(6);
-
-    b.addTurn(HALF_PI, 8.8); // Left -> North (-Z)
-    b.addCrumblingBridge(3, 4.0, 4.8, 1.5, 0.62);
-    b.addQuestionGate(7);
-
-    b.addTurn(HALF_PI, 8.8); // Left -> West (-X)
-    const s8 = b.addStraight(15, 7.6);
-    b.addSpinnerAt(s8.x, s8.y, s8.z, 3.7, -1.85, 0.8);
-    b.addEnemyAt("charger_beetle", s8.x, s8.y, s8.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.4, speed: 1.7 });
-    b.addTntCrateAt(s8, { lateral: 2.1, forward: -3.5 });
-    b.addQuestionGate(8);
-
-    b.addTurn(-HALF_PI, 8.8); // Right -> North (-Z)
-    b.addSteppingStones(3, 3.8, 2.7, 1.6, 0.3);
-    const s9 = b.addStraight(11, 8.0);
-    b.addEnemyAt("patrol_bot", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.5, speed: 2.0 });
-    b.addVocabOrbAt(levelOrbs[2], s9, { lateral: 2.1, forward: 2.0 });
-    b.addQuestionGate(9);
-
-    b.addJumpPadVault(7.5, 7.8, 7.5, 2.2, 7.5, 8.4, 18.2);
-    return b.build(theme);
-  }
-
-  if (b.lvl === 3) {
-    // Level 3 (Fälle-Bibliothek): Sharp Switchbacks, Narrow Split Bridges, Elevated Crumble Vaults & TNT crates
-    const p0 = b.addStraight(12, 7.6);
-    b.addPendulumAt(p0.x, p0.y, p0.z, b.yaw, 0.2);
-    b.addEnemyAt("patrol_bot", p0.x, p0.y, p0.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.1, speed: 1.85 });
-    b.addVocabOrbAt(levelOrbs[0], p0, { lateral: -2.0, forward: -3.0 });
-    b.addQuestionGate(0);
-
-    b.addTurn(-HALF_PI, 8.6); // Right -> East
-    b.addMovingBridge(9.0, 5.2, 2.7, 1.3, 0, 2.4, 0.2);
-    const p1 = b.addStraight(10, 7.4);
-    b.addSpinnerAt(p1.x, p1.y, p1.z, 3.6, 1.8, 0);
-    b.addTntCrateAt(p1, { lateral: 2.1, forward: -2.5 });
-    b.addQuestionGate(1);
-
-    b.addCrumblingStones(4, 3.6, 2.6, 1.5, 0.25, 0.6);
-    b.addQuestionGate(2);
-
-    b.addTurn(HALF_PI, 8.6); // Left -> North
-    const lanes3 = b.addSplitLanes(16, 3.5, 3.3);
-    b.addBoostAt(lanes3.leftX, b.y, lanes3.leftZ, b.yaw);
-    b.addEnemyAt("charger_beetle", lanes3.leftX, b.y, lanes3.leftZ, b.yaw, { patrolAxis: "forward", patrolSpan: 4.5, speed: 1.75 });
-    b.addBumperPairAt(lanes3.rightX, b.y, lanes3.rightZ, b.yaw, 0.8, 2.5, 12.5);
-    b.addQuestionGate(3);
-
-    b.addTurn(HALF_PI, 8.6); // Left -> West
-    const r4 = b.addRamp(11, 2.0, 7.2);
-    b.addEnemyAt("patrol_bot", r4.x, (r4.yStart! + r4.yEnd!) * 0.5, r4.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.1, speed: 1.9 });
-    b.addQuestionGate(4);
-
-    const land5 = b.addJumpPadVault(7.2, 7.6, 8.6, 2.6, 9.0, 7.8, 18.8);
-    b.addVocabOrbAt(levelOrbs[1], land5, { lateral: 1.9, forward: 1.2 });
-    b.addTntCrateAt(land5, { lateral: -1.9, forward: -1.2 });
-    b.addQuestionGate(5);
-
-    b.addCrumblingBridge(4, 3.8, 4.5, 1.6, 0.58);
-    b.addQuestionGate(6);
-
-    b.addTurn(-HALF_PI, 8.6); // Right -> North
-    const s7 = b.addStraight(14, 7.6);
-    b.addSpinnerAt(s7.x, s7.y, s7.z, 3.6, -1.9, 0.5);
-    b.addEnemyAt("charger_beetle", s7.x, s7.y, s7.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.2, speed: 1.8 });
-    b.addTntCrateAt(s7, { lateral: -2.0, forward: 3.4 });
-    b.addQuestionGate(7);
-
-    b.addTurn(-HALF_PI, 8.6); // Right -> East
-    b.addSteppingStones(3, 3.7, 2.8, 1.7, 0.3);
-    const s8 = b.addStraight(11, 7.4);
-    b.addPendulumAt(s8.x, s8.y, s8.z, b.yaw, 1.0);
-    b.addQuestionGate(8);
-
-    b.addTurn(HALF_PI, 8.6); // Left -> North
-    const s9 = b.addStraight(13, 8.0, { gapBefore: 2.2 });
-    b.addEnemyAt("patrol_bot", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.5, speed: 2.1 });
-    b.addEnemyAt("charger_beetle", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "forward", patrolSpan: 3.5, speed: 1.7, phase: 1.4 });
-    b.addVocabOrbAt(levelOrbs[2], s9, { lateral: 2.1, forward: 2.8 });
-    b.addQuestionGate(9);
-
-    const finR = b.addRamp(11, 1.8, 7.6, 2.0);
-    b.addBoostAt(finR.x, (finR.yStart! + finR.yEnd!) * 0.5, finR.z, finR.yaw!);
-    return b.build(theme);
-  }
-
-  if (b.lvl === 4) {
-    // Level 4 (Dativ-Garten): 45° Diagonal Botanical Helix + Dual Chargers + TNT crates + Crumbling Sky Tiles
-    const r0 = b.addRamp(11, 1.6, 7.6);
-    b.addBoostAt(r0.x, (r0.yStart! + r0.yEnd!) * 0.5, r0.z, r0.yaw!);
-    b.addTurn(Math.PI / 4, 8.8); // 45° NW
-    const p0 = b.addStraight(11, 7.4);
-    b.addSpinnerAt(p0.x, p0.y, p0.z, 3.5, -1.85, 0.3);
-    b.addVocabOrbAt(levelOrbs[0], p0, { lateral: 2.0, forward: 2.8 });
-    b.addQuestionGate(0);
-
-    b.addTurn(Math.PI / 4, 8.8); // Complete 90° West
-    const e1 = b.addStraight(13, 7.2);
-    b.addEnemyAt("charger_beetle", e1.x, e1.y, e1.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.0, speed: 1.8 });
-    b.addTntCrateAt(e1, { lateral: -2.0, forward: -3.0 });
-    b.addQuestionGate(1);
-
-    const land2 = b.addJumpPadVault(7.2, 7.4, 8.8, 2.7, 9.0, 7.8, 19.0);
-    b.addVocabOrbAt(levelOrbs[1], land2, { lateral: -1.8, forward: 1.4 });
-    b.addQuestionGate(2);
-
-    b.addTurn(-HALF_PI, 8.6); // Right -> North
-    b.addMovingBridge(9.0, 5.0, 2.8, 1.38, 0.5, 2.4, 0.2);
-    b.addQuestionGate(3);
-
-    b.addCrumblingStones(4, 3.5, 2.8, 1.65, 0.3, 0.56);
-    b.addQuestionGate(4);
-
-    b.addTurn(-HALF_PI, 8.6); // Right -> East
-    const s5 = b.addStraight(13, 7.4);
-    b.addBumperPairAt(s5.x, s5.y, s5.z, b.yaw, 2.2, 1.8, 13);
-    b.addEnemyAt("patrol_bot", s5.x, s5.y, s5.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.3, speed: 2.1 });
-    b.addTntCrateAt(s5, { lateral: 2.0, forward: -3.2 });
-    b.addQuestionGate(5);
-
-    const lanes6 = b.addSplitLanes(16, 3.4, 3.4);
-    b.addPendulumAt(lanes6.leftX, b.y, lanes6.leftZ, b.yaw, 0.1);
-    b.addEnemyAt("charger_beetle", lanes6.rightX, b.y, lanes6.rightZ, b.yaw, { patrolAxis: "forward", patrolSpan: 4.2, speed: 1.9 });
-    b.addQuestionGate(6);
-
-    b.addTurn(HALF_PI, 8.6); // Left -> North
-    b.addCrumblingBridge(4, 3.7, 4.3, 1.75, 0.54);
-    b.addQuestionGate(7);
-
-    b.addTurn(HALF_PI, 8.6); // Left -> West
-    const s8 = b.addStraight(13, 7.4);
-    b.addSpinnerAt(s8.x, s8.y, s8.z, 3.6, 2.0, 0);
-    b.addPendulumAt(s8.x, s8.y, s8.z, b.yaw, 1.2);
-    b.addTntCrateAt(s8, { lateral: -2.0, forward: 3.4 });
-    b.addSteppingStones(3, 3.6, 2.8, 1.7, 0.35);
-    b.addQuestionGate(8);
-
-    b.addTurn(-HALF_PI, 8.6); // Right -> North
-    const s9 = b.addStraight(12, 7.8);
-    b.addEnemyAt("patrol_bot", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.5, speed: 2.2 });
-    b.addEnemyAt("charger_beetle", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "forward", patrolSpan: 3.5, speed: 1.85 });
-    b.addVocabOrbAt(levelOrbs[2], s9, { lateral: 2.1, forward: 2.6 });
-    b.addQuestionGate(9);
-
-    b.addJumpPadVault(7.2, 7.6, 8.2, 2.4, 7.5, 8.4, 18.8);
-    return b.build(theme);
-  }
-
-  if (b.lvl === 5) {
-    // Level 5 (Perfekt-Hügel): Alpine Mountain Switchbacks, Double Jump Abyss Gaps, Rapid Beetles & TNT crates
-    const r0 = b.addRamp(12, 2.2, 7.6);
-    b.addSpinnerAt(r0.x, (r0.yStart! + r0.yEnd!) * 0.5, r0.z, 3.5, 1.9, 0);
-    b.addVocabOrbAt(levelOrbs[0], r0, { lateral: -2.0, forward: -2.5 });
-    b.addQuestionGate(0);
-
-    b.addTurn(-HALF_PI, 8.4); // Right -> East
-    b.addMovingBridge(8.8, 4.9, 2.9, 1.45, 0, 2.5, 0.2);
-    const e1 = b.addStraight(11, 7.0);
-    b.addEnemyAt("charger_beetle", e1.x, e1.y, e1.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.0, speed: 1.95 });
-    b.addTntCrateAt(e1, { lateral: 2.0, forward: -2.8 });
-    b.addQuestionGate(1);
-
-    b.addCrumblingBridge(4, 3.7, 4.2, 1.85, 0.52);
-    b.addQuestionGate(2);
-
-    b.addTurn(HALF_PI, 8.4); // Left -> North
-    const land3 = b.addJumpPadVault(7.2, 7.4, 9.0, 2.8, 9.0, 7.6, 19.2);
-    b.addVocabOrbAt(levelOrbs[1], land3, { lateral: 1.8, forward: 1.2 });
-    b.addQuestionGate(3);
-
-    b.addTurn(HALF_PI, 8.4); // Left -> West
-    const lanes4 = b.addSplitLanes(17, 3.3, 3.4);
-    b.addPendulumAt(lanes4.leftX, b.y, lanes4.leftZ, b.yaw, 0);
-    b.addPendulumAt(lanes4.rightX, b.y, lanes4.rightZ, b.yaw, Math.PI);
-    b.addEnemyAt("patrol_bot", lanes4.leftX, b.y, lanes4.leftZ, b.yaw, { patrolAxis: "lateral", patrolSpan: 1.0, speed: 2.2 });
-    b.addQuestionGate(4);
-
-    b.addCrumblingStones(4, 3.4, 2.9, 1.8, 0.35, 0.52);
-    b.addQuestionGate(5);
-
-    b.addTurn(-HALF_PI, 8.4); // Right -> North
-    const s6 = b.addStraight(14, 7.4);
-    b.addSpinnerAt(s6.x, s6.y, s6.z, 3.6, -2.1, 0.5);
-    b.addBumperPairAt(s6.x, s6.y, s6.z, b.yaw, 2.4, 2.0, 13.5);
-    b.addTntCrateAt(s6, { lateral: -2.0, forward: 3.4 });
-    b.addQuestionGate(6);
-
-    b.addTurn(-HALF_PI, 8.4); // Right -> East
-    const r7 = b.addRamp(12, 2.2, 7.2);
-    b.addBoostAt(r7.x, (r7.yStart! + r7.yEnd!) * 0.5, r7.z, r7.yaw!);
-    b.addEnemyAt("patrol_bot", r7.x, (r7.yStart! + r7.yEnd!) * 0.5, r7.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.1, speed: 2.15 });
-    b.addQuestionGate(7);
-
-    b.addSteppingStones(4, 3.5, 2.9, 1.8, 0.3);
-    b.addQuestionGate(8);
-
-    b.addTurn(HALF_PI, 8.4); // Left -> North
-    const s9 = b.addStraight(14, 7.6);
-    b.addEnemyAt("charger_beetle", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.5, speed: 2.0 });
-    b.addEnemyAt("patrol_bot", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.4, speed: 2.25, phase: 1.0 });
-    b.addTntCrateAt(s9, { lateral: 2.1, forward: -3.5 });
-    b.addVocabOrbAt(levelOrbs[2], s9, { lateral: -2.1, forward: 2.8 });
-    b.addQuestionGate(9);
-
-    b.addJumpPadVault(7.2, 7.4, 8.6, 2.6, 7.5, 8.2, 19.2);
-    return b.build(theme);
-  }
-
-  // Level 6 (Satzbau-Rampe): Grand Finale Sky Fortress — every mechanic at peak speed!
-  const s0 = b.addStraight(12, 7.4);
-  b.addSpinnerAt(s0.x, s0.y, s0.z, 3.6, 2.05, 0.2);
-  b.addEnemyAt("patrol_bot", s0.x, s0.y, s0.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.2, speed: 2.1 });
-  b.addTntCrateAt(s0, { lateral: -2.0, forward: -3.0 });
-  b.addVocabOrbAt(levelOrbs[0], s0, { lateral: 2.0, forward: 2.6 });
-  b.addQuestionGate(0);
-
-  b.addTurn(HALF_PI, 8.4); // Left -> West
-  b.addRamp(12, 2.2, 7.2);
-  b.addCrumblingBridge(4, 3.6, 4.1, 1.9, 0.48);
-  b.addQuestionGate(1);
-
-  const land2 = b.addJumpPadVault(7.0, 7.2, 9.2, 2.9, 9.0, 7.6, 19.6);
-  b.addVocabOrbAt(levelOrbs[1], land2, { lateral: -1.8, forward: 1.5 });
-  b.addQuestionGate(2);
-
-  b.addTurn(-HALF_PI, 8.4); // Right -> North
-  b.addMovingBridge(8.8, 4.8, 3.0, 1.55, 0.4, 2.5, 0.2);
-  b.addQuestionGate(3);
-
-  b.addTurn(-HALF_PI, 8.4); // Right -> East
-  const lanes4 = b.addSplitLanes(17, 3.2, 3.4);
-  b.addPendulumAt(lanes4.leftX, b.y, lanes4.leftZ, b.yaw, 0.3);
-  b.addSpinnerAt(lanes4.rightX, b.y, lanes4.rightZ, 2.6, -2.25, 0.8);
-  b.addBoostAt(lanes4.rightX, b.y, lanes4.rightZ, b.yaw);
-  b.addEnemyAt("charger_beetle", lanes4.rightX, b.y, lanes4.rightZ, b.yaw, { patrolAxis: "forward", patrolSpan: 4.5, speed: 2.05 });
-  b.addQuestionGate(4);
-
-  b.addCrumblingStones(5, 3.3, 3.0, 1.85, 0.35, 0.48);
-  b.addQuestionGate(5);
-
-  b.addTurn(HALF_PI, 8.4); // Left -> North
-  const s6 = b.addStraight(14, 7.4);
-  b.addSpinnerAt(s6.x, s6.y, s6.z, 3.6, 2.15, 0);
-  b.addBumperPairAt(s6.x, s6.y, s6.z, b.yaw, 2.4, 2.0, 14);
-  b.addTntCrateAt(s6, { lateral: 2.0, forward: -3.2 });
-  b.addQuestionGate(6);
-
-  b.addTurn(HALF_PI, 8.4); // Left -> West
-  b.addSteppingStones(4, 3.4, 3.0, 1.85, 0.32);
-  const s7 = b.addStraight(11, 7.4);
-  b.addEnemyAt("charger_beetle", s7.x, s7.y, s7.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.2, speed: 2.1 });
-  b.addTntCrateAt(s7, { lateral: -2.0, forward: 2.8 });
-  b.addQuestionGate(7);
-
-  b.addTurn(-HALF_PI, 8.4); // Right -> North
-  b.addCrumblingBridge(4, 3.6, 4.1, 1.95, 0.46);
-  b.addQuestionGate(8);
-
-  const s9 = b.addStraight(14, 7.6);
-  b.addPendulumAt(s9.x, s9.y, s9.z, b.yaw, 0.8);
-  b.addEnemyAt("patrol_bot", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 2.4, speed: 2.3 });
-  b.addEnemyAt("charger_beetle", s9.x, s9.y, s9.z, b.yaw, { patrolAxis: "forward", patrolSpan: 4.0, speed: 2.05, phase: 1.3 });
-  b.addVocabOrbAt(levelOrbs[2], s9, { lateral: 2.0, forward: -3.2 });
-  b.addQuestionGate(9);
-
-  const rFin = b.addRamp(11, 2.0, 7.4, 1.8);
-  b.addBoostAt(rFin.x, (rFin.yStart! + rFin.yEnd!) * 0.5, rFin.z, rFin.yaw!);
-  b.addJumpPadVault(7.2, 7.6, 8.6, 2.6, 7.5, 8.4, 19.4);
+  const finR = b.addRamp(14, 1.8, 15.0, 1.8);
+  b.addBoostAt(finR.x, (finR.yStart! + finR.yEnd!) * 0.5, finR.z, finR.yaw!);
+  b.addJumpPadVault(9.0, 15.0, 8.6, 2.4, 10.0, 15.0, 19.2);
   return b.build(theme);
 }
 
@@ -1304,6 +1687,11 @@ export interface PlatformTransform {
   vx: number;
   vy: number;
   vz: number;
+}
+
+export function getSeesawAngle(p: CoursePlatform, timeSec: number): number {
+  if (p.kind !== "seesaw" || !p.tiltAmp) return 0;
+  return Math.sin(timeSec * (p.tiltSpeed || 1.25) + (p.tiltPhase || 0)) * p.tiltAmp;
 }
 
 export function getPlatformTransformAt(p: CoursePlatform, timeSec: number): PlatformTransform {
@@ -1344,11 +1732,14 @@ export interface SurfaceSample {
   surfaceY: number;
   carryVx: number;
   carryVz: number;
+  friction: number;
+  tiltAngle: number;
 }
 
 /**
  * Finds the highest walkable platform surface beneath (px, py, pz) within player radius,
- * supporting arbitrarily yaw-rotated static platforms, moving bridges, crumbling tiles, checkpoints, and sloped ramps.
+ * supporting arbitrarily yaw-rotated static platforms, moving bridges, crumbling & hex tiles,
+ * ice slides, conveyor belts, seesaws, progressive sentence bridge planks, checkpoints, and sloped ramps.
  */
 export function sampleCourseSurfaceAt(
   course: RunnerCourse,
@@ -1358,6 +1749,7 @@ export function sampleCourseSurfaceAt(
   playerRadius: number,
   timeSec: number,
   collapsedPlatformIds?: ReadonlySet<string>,
+  revealedBridgeSteps?: ReadonlyMap<string, number>,
 ): SurfaceSample | null {
   let best: SurfaceSample | null = null;
   const pad = playerRadius * 0.72;
@@ -1366,36 +1758,99 @@ export function sampleCourseSurfaceAt(
     if (collapsedPlatformIds?.has(p.id)) {
       continue;
     }
+    if (p.kind === "bridge_segment" && typeof p.bridgeStepIndex === "number") {
+      const unlockedSteps = revealedBridgeSteps?.get(p.taskId || "") ?? 0;
+      if (p.bridgeStepIndex >= unlockedSteps) {
+        continue;
+      }
+    }
 
     const tr = getPlatformTransformAt(p, timeSec);
     const yaw = p.yaw || 0;
     const { lx, lz } = worldToLocalXZ(px, pz, tr.x, tr.z, yaw);
-    const halfW = p.width * 0.5 + pad;
-    const halfL = p.length * 0.5 + pad;
 
-    if (Math.abs(lx) > halfW || Math.abs(lz) > halfL) {
-      continue;
+    if (p.kind === "hex") {
+      const hr = (p.hexRadius || p.width * 0.5) + pad;
+      const ax = Math.abs(lx);
+      const az = Math.abs(lz);
+      if (ax > hr || az > hr * 0.9 || ax * 0.5 + az * 0.866 > hr) {
+        continue;
+      }
+    } else {
+      const halfW = p.width * 0.5 + pad;
+      const halfL = p.length * 0.5 + pad;
+      if (Math.abs(lx) > halfW || Math.abs(lz) > halfL) {
+        continue;
+      }
     }
 
     let surfY = tr.y;
+    let carryVx = tr.vx;
+    let carryVz = tr.vz;
+    let tiltAngle = 0;
+
     if (p.kind === "ramp" && typeof p.yStart === "number" && typeof p.yEnd === "number") {
       const halfSpan = Math.max(0.001, p.length * 0.5);
       const t = Math.max(0, Math.min(1, (halfSpan - lz) / (halfSpan * 2)));
       surfY = p.yStart + (p.yEnd - p.yStart) * t;
+    } else if (p.kind === "seesaw") {
+      tiltAngle = getSeesawAngle(p, timeSec);
+      const clampedLx = Math.max(-p.width * 0.5, Math.min(p.width * 0.5, lx));
+      surfY = tr.y + clampedLx * Math.sin(tiltAngle);
+      const { rx, rz } = forwardVec(yaw);
+      const slideMag = -Math.sin(tiltAngle) * 10.2;
+      carryVx += rx * slideMag;
+      carryVz += rz * slideMag;
+    } else if (p.kind === "conveyor" && p.conveyorSpeed) {
+      const { fx, fz } = forwardVec(yaw);
+      carryVx += fx * p.conveyorSpeed;
+      carryVz += fz * p.conveyorSpeed;
     }
 
-    if (surfY <= py + 1.05 && surfY >= py - p.thickness - 1.35) {
+    const friction =
+      p.kind === "ice" || p.kind === "seesaw" ? (p.friction ?? 0.18) : (p.friction ?? 1.0);
+
+    const topTol = p.kind === "seesaw" ? 2.8 : 1.15;
+    const botTol = p.kind === "seesaw" ? p.thickness + 2.2 : p.thickness + 1.45;
+    if (surfY <= py + topTol && surfY >= py - botTol) {
       if (!best || surfY > best.surfaceY) {
         best = {
           platform: p,
           surfaceY: surfY,
-          carryVx: tr.vx,
-          carryVz: tr.vz,
+          carryVx,
+          carryVz,
+          friction,
+          tiltAngle,
         };
       }
     }
   }
   return best;
+}
+
+export function getActiveClimbZone(
+  course: RunnerCourse,
+  px: number,
+  py: number,
+  pz: number,
+): CourseClimbZone | null {
+  for (const zone of course.climbZones || []) {
+    const { lx, lz } = worldToLocalXZ(px, pz, zone.x, zone.z, zone.yaw);
+    const halfL = zone.length * 0.5;
+    if (
+      Math.abs(lx) <= zone.corridorWidth * 0.95 &&
+      lz <= halfL + 1.4 &&
+      lz >= -halfL - 0.8 &&
+      py >= zone.yBase - 3.5 &&
+      py <= zone.yTop + 3.2
+    ) {
+      if (py >= zone.yTop - 0.35 && lz <= -halfL + 4.8) {
+        return null;
+      }
+      return zone;
+    }
+  }
+  return null;
 }
 
 export interface TrackProgressSample {
@@ -1470,13 +1925,15 @@ export function getEnemyStateAt(enemy: CourseEnemy, timeSec: number): EnemyState
   const w = enemy.speed;
   const theta = timeSec * w + enemy.phase;
 
-  // Charger beetles lunge more sharply when moving forward
   const rawOffset =
     enemy.kind === "charger_beetle"
       ? (Math.sin(theta) + 0.25 * Math.sin(theta * 2)) * 0.9 * enemy.patrolSpan
       : Math.sin(theta) * enemy.patrolSpan;
   const velSign = Math.cos(theta) >= 0 ? 1 : -1;
-  const charging = enemy.kind === "charger_beetle" && Math.abs(Math.cos(theta)) > 0.65;
+  const charging =
+    (enemy.kind === "charger_beetle" || enemy.kind === "roller_golem") &&
+    Math.abs(Math.cos(theta)) > 0.65;
+  const hopY = enemy.kind === "hopper_slime" ? Math.abs(Math.sin(theta * 1.45)) * 2.4 : 0;
 
   const axX = enemy.patrolAxis === "forward" ? fx : rx;
   const axZ = enemy.patrolAxis === "forward" ? fz : rz;
@@ -1484,7 +1941,7 @@ export function getEnemyStateAt(enemy: CourseEnemy, timeSec: number): EnemyState
   const facingYaw = Math.atan2(-axX * velSign, -axZ * velSign);
   return {
     x: enemy.x + axX * rawOffset,
-    y: enemy.y,
+    y: enemy.y + hopY,
     z: enemy.z + axZ * rawOffset,
     yaw: facingYaw,
     charging,
@@ -1493,7 +1950,7 @@ export function getEnemyStateAt(enemy: CourseEnemy, timeSec: number): EnemyState
 
 export interface EnemyCollisionResult {
   enemyId: string;
-  kind: "patrol_bot" | "charger_beetle";
+  kind: "patrol_bot" | "charger_beetle" | "hopper_slime" | "roller_golem";
   interaction: "stomp" | "hit";
   bounceVy: number;
   knockVx: number;
@@ -1520,28 +1977,28 @@ export function evaluateEnemyCollisions(
     const distXZ = Math.hypot(dx, dz);
     const hitRad = enemy.radius + playerRadius;
 
-    // Crash Bandicoot style bounce stomp when landing on enemy's head
+    // Bounce stomp when landing cleanly on enemy's head
     if (
       distXZ <= hitRad + 0.24 &&
       playerVy <= 1.2 &&
-      py >= pos.y + enemy.height * 0.42 &&
-      py <= pos.y + enemy.height + 0.85
+      py >= pos.y + enemy.height * 0.45 &&
+      py <= pos.y + enemy.height + 0.9
     ) {
       return {
         enemyId: enemy.id,
         kind: enemy.kind,
         interaction: "stomp",
-        bounceVy: 13.8,
+        bounceVy: 14.2,
         knockVx: 0,
-        knockVy: 13.8,
+        knockVy: 14.2,
         knockVz: 0,
       };
     }
 
-    // Side/body collision pushes the player off track
+    // Side/body collision launches runner far off the track
     if (
       distXZ <= hitRad &&
-      py <= pos.y + enemy.height * 0.9 &&
+      py <= pos.y + enemy.height * 0.92 &&
       py + playerHeight >= pos.y
     ) {
       const nx = distXZ > 0.001 ? dx / distXZ : -Math.sin(pos.yaw);
@@ -1552,7 +2009,7 @@ export function evaluateEnemyCollisions(
         interaction: "hit",
         bounceVy: 0,
         knockVx: nx * enemy.knockForce,
-        knockVy: 6.8,
+        knockVy: 9.2,
         knockVz: nz * enemy.knockForce,
       };
     }
@@ -1561,7 +2018,7 @@ export function evaluateEnemyCollisions(
 }
 
 export interface ObstacleHitResult {
-  kind: "spinner" | "pendulum" | "bumper" | "boost" | "jumppad";
+  kind: "spinner" | "pendulum" | "bumper" | "boost" | "jumppad" | "piston";
   obstacleId: string;
   knockVx: number;
   knockVy: number;
@@ -1577,11 +2034,11 @@ export function getPendulumHammerPos(
   obs: CourseObstacle,
   timeSec: number,
 ): { x: number; y: number; z: number; swingAngle: number } {
-  const amp = obs.swingAmp || 0.9;
-  const w = obs.speed || 1.6;
+  const amp = obs.swingAmp || 0.95;
+  const w = obs.speed || 1.65;
   const theta = Math.sin(timeSec * w + (obs.phase || 0)) * amp;
-  const pivotY = obs.y + (obs.pivotHeight || 5.0);
-  const armLen = obs.armLength || 4.0;
+  const pivotY = obs.y + (obs.pivotHeight || 6.0);
+  const armLen = obs.armLength || 5.0;
   const yaw = obs.yaw || 0;
   const lateralOffset = Math.sin(theta) * armLen;
   const rx = Math.cos(yaw);
@@ -1594,8 +2051,45 @@ export function getPendulumHammerPos(
   };
 }
 
+export function getPistonStateAt(
+  obs: CourseObstacle,
+  timeSec: number,
+): {
+  ext: number;
+  side: -1 | 1;
+  punchDir: number;
+  restLat: number;
+  headLat: number;
+  headX: number;
+  headY: number;
+  headZ: number;
+} {
+  const yaw = obs.yaw || 0;
+  const { rx, rz } = forwardVec(yaw);
+  const side: -1 | 1 = obs.side === 1 ? 1 : -1;
+  const punchDir = -side;
+  const restLat = side * (obs.restOffset ?? 7.4);
+  const strokeDist = obs.strokeDist ?? 8.6;
+  const phase = timeSec * (obs.speed || 2.05) + (obs.phase || 0);
+  // Crisp hold-and-punch envelope [0..1]
+  const wave = 0.5 + 0.5 * Math.sin(phase);
+  const ext = Math.pow(wave, 1.45);
+  const headLat = restLat + punchDir * ext * strokeDist;
+  const h = obs.height ?? 2.4;
+  return {
+    ext,
+    side,
+    punchDir,
+    restLat,
+    headLat,
+    headX: obs.x + rx * headLat,
+    headY: obs.y + h * 0.5,
+    headZ: obs.z + rz * headLat,
+  };
+}
+
 /**
- * Evaluates live collisions between the runner cylinder and spinners, pendulums, bumpers, boost pads, and jump pads.
+ * Evaluates live collisions between the runner cylinder and spinners, pendulums, pistons, bumpers, boost pads, and jump pads.
  */
 export function evaluateObstacleCollisions(
   course: RunnerCourse,
@@ -1610,17 +2104,17 @@ export function evaluateObstacleCollisions(
     if (obs.kind === "boost" || obs.kind === "jumppad") {
       const yaw = obs.yaw || 0;
       const { lx, lz } = worldToLocalXZ(px, pz, obs.x, obs.z, yaw);
-      const hw = (obs.width || 3.2) * 0.5 + playerRadius * 0.45;
-      const hl = (obs.length || 3.2) * 0.5 + playerRadius * 0.45;
-      if (Math.abs(lx) <= hw && Math.abs(lz) <= hl && Math.abs(py - obs.y) <= 1.05) {
+      const hw = (obs.width || 4.8) * 0.5 + playerRadius * 0.45;
+      const hl = (obs.length || 4.2) * 0.5 + playerRadius * 0.45;
+      if (Math.abs(lx) <= hw && Math.abs(lz) <= hl && Math.abs(py - obs.y) <= 1.15) {
         const { fx, fz } = forwardVec(yaw);
         if (obs.kind === "jumppad") {
-          const fBoost = obs.forwardBoost ?? 12.2;
+          const fBoost = obs.forwardBoost ?? 12.8;
           return {
             kind: "jumppad",
             obstacleId: obs.id,
             knockVx: fx * fBoost,
-            knockVy: obs.jumpVy ?? 18.2,
+            knockVy: obs.jumpVy ?? 18.8,
             knockVz: fz * fBoost,
             isHazard: false,
           };
@@ -1637,20 +2131,48 @@ export function evaluateObstacleCollisions(
       continue;
     }
 
+    if (obs.kind === "piston") {
+      const ps = getPistonStateAt(obs, timeSec);
+      const yaw = obs.yaw || 0;
+      const { lx, lz } = worldToLocalXZ(px, pz, ps.headX, ps.headZ, yaw);
+      const hw = (obs.width ?? 2.6) * 0.5 + playerRadius;
+      const hl = (obs.length ?? 3.0) * 0.5 + playerRadius;
+      const topY = obs.y + (obs.height ?? 2.4);
+      if (Math.abs(lx) <= hw && Math.abs(lz) <= hl && py <= topY && py + playerHeight >= obs.y) {
+        const { rx, rz } = forwardVec(yaw);
+        const force = obs.knockForce ?? 25.0;
+        const dx = px - ps.headX;
+        const dz = pz - ps.headZ;
+        const dist = Math.hypot(dx, dz) || 1;
+        const pushX = rx * ps.punchDir * 0.88 + (dx / dist) * 0.2;
+        const pushZ = rz * ps.punchDir * 0.88 + (dz / dist) * 0.2;
+        const pLen = Math.hypot(pushX, pushZ) || 1;
+        return {
+          kind: "piston",
+          obstacleId: obs.id,
+          knockVx: (pushX / pLen) * force,
+          knockVy: 9.6,
+          knockVz: (pushZ / pLen) * force,
+          isHazard: true,
+        };
+      }
+      continue;
+    }
+
     if (obs.kind === "bumper") {
-      const r = (obs.radius || 1.0) + playerRadius;
+      const r = (obs.radius || 1.45) + playerRadius;
       const dx = px - obs.x;
       const dz = pz - obs.z;
       const dist = Math.hypot(dx, dz);
-      if (dist <= r && py <= obs.y + 1.4 && py + playerHeight >= obs.y) {
+      if (dist <= r && py <= obs.y + 1.65 && py + playerHeight >= obs.y) {
         const nx = dist > 0.001 ? dx / dist : 0;
         const nz = dist > 0.001 ? dz / dist : 1;
-        const force = obs.bounceForce || 12;
+        const force = obs.bounceForce || 21.5;
         return {
           kind: "bumper",
           obstacleId: obs.id,
           knockVx: nx * force,
-          knockVy: 6.2,
+          knockVy: 8.6,
           knockVz: nz * force,
           isHazard: true,
         };
@@ -1660,7 +2182,7 @@ export function evaluateObstacleCollisions(
 
     if (obs.kind === "spinner") {
       const barBottom = obs.y + 0.12;
-      const barTop = obs.y + (obs.barHeight || 0.65) + 0.35;
+      const barTop = obs.y + (obs.barHeight || 0.72) + 0.42;
       if (py > barTop || py + playerHeight < barBottom) continue;
 
       const angle = getSpinnerAngle(obs, timeSec);
@@ -1669,14 +2191,14 @@ export function evaluateObstacleCollisions(
       const relX = px - obs.x;
       const relZ = pz - obs.z;
       const proj = relX * dirX + relZ * dirZ;
-      const armR = obs.armRadius || 4.0;
+      const armR = obs.armRadius || 6.0;
       const clampedProj = Math.max(-armR, Math.min(armR, proj));
       const closestX = dirX * clampedProj;
       const closestZ = dirZ * clampedProj;
       const perpX = relX - closestX;
       const perpZ = relZ - closestZ;
       const perpDist = Math.hypot(perpX, perpZ);
-      const hitDist = (obs.armThickness || 0.65) * 0.5 + playerRadius;
+      const hitDist = (obs.armThickness || 0.85) * 0.5 + playerRadius;
       if (perpDist <= hitDist) {
         const sign = (obs.speed || 1) >= 0 ? 1 : -1;
         const tangX = -dirZ * clampedProj * sign;
@@ -1687,9 +2209,9 @@ export function evaluateObstacleCollisions(
         return {
           kind: "spinner",
           obstacleId: obs.id,
-          knockVx: (pushX / pLen) * 11.5,
-          knockVy: 5.4,
-          knockVz: (pushZ / pLen) * 11.5,
+          knockVx: (pushX / pLen) * 21.5,
+          knockVy: 8.8,
+          knockVz: (pushZ / pLen) * 21.5,
           isHazard: true,
         };
       }
@@ -1698,22 +2220,110 @@ export function evaluateObstacleCollisions(
 
     if (obs.kind === "pendulum") {
       const hp = getPendulumHammerPos(obs, timeSec);
-      const hr = (obs.hammerRadius || 0.9) + playerRadius;
+      const hr = (obs.hammerRadius || 1.4) + playerRadius;
       const dx = px - hp.x;
       const dz = pz - hp.z;
       const distXZ = Math.hypot(dx, dz);
-      const hammerBottom = hp.y - (obs.hammerRadius || 0.9);
-      const hammerTop = hp.y + (obs.hammerRadius || 0.9);
+      const hammerBottom = hp.y - (obs.hammerRadius || 1.4);
+      const hammerTop = hp.y + (obs.hammerRadius || 1.4);
       if (distXZ <= hr && py <= hammerTop && py + playerHeight >= hammerBottom) {
         const nx = distXZ > 0.001 ? dx / distXZ : 1;
         const nz = distXZ > 0.001 ? dz / distXZ : 0;
         return {
           kind: "pendulum",
           obstacleId: obs.id,
-          knockVx: nx * 12.0,
-          knockVy: 5.6,
-          knockVz: nz * 12.0,
+          knockVx: nx * 23.5,
+          knockVy: 9.6,
+          knockVz: nz * 23.5,
           isHazard: true,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export interface ChoiceWallCollisionResult {
+  wall: CourseChoiceWall;
+  panel: CourseChoiceWallPanel;
+  isCorrect: boolean;
+  knockVx: number;
+  knockVy: number;
+  knockVz: number;
+}
+
+export function evaluateChoiceWallCollisions(
+  course: RunnerCourse,
+  px: number,
+  py: number,
+  pz: number,
+  playerRadius: number,
+  answeredTaskIds: ReadonlySet<string>,
+): ChoiceWallCollisionResult | null {
+  for (const wall of course.choiceWalls) {
+    if (answeredTaskIds.has(wall.taskId)) continue;
+    const { lx, lz } = worldToLocalXZ(px, pz, wall.x, wall.z, wall.yaw);
+    if (
+      Math.abs(lz) <= 0.72 + playerRadius &&
+      Math.abs(lx) <= wall.totalWidth * 0.52 &&
+      py <= wall.y + wall.height &&
+      py + 1.55 >= wall.y
+    ) {
+      let bestPanel = wall.panels[0];
+      let bestDist = Infinity;
+      for (const p of wall.panels) {
+        const d = Math.abs(lx - p.localX);
+        if (d < bestDist) {
+          bestDist = d;
+          bestPanel = p;
+        }
+      }
+      if (!bestPanel) continue;
+      const { fx, fz } = forwardVec(wall.yaw);
+      return {
+        wall,
+        panel: bestPanel,
+        isCorrect: bestPanel.isCorrect,
+        knockVx: bestPanel.isCorrect ? 0 : -fx * 16.5,
+        knockVy: bestPanel.isCorrect ? 0 : 6.0,
+        knockVz: bestPanel.isCorrect ? 0 : -fz * 16.5,
+      };
+    }
+  }
+  return null;
+}
+
+export interface WordSwitchStepResult {
+  wordSwitch: CourseWordSwitch;
+  plate: CourseWordSwitchPlate;
+  matched: boolean;
+  stepIndex: number;
+  completed: boolean;
+}
+
+export function evaluateWordSwitchStep(
+  course: RunnerCourse,
+  px: number,
+  py: number,
+  pz: number,
+  playerRadius: number,
+  stepsByTask: ReadonlyMap<string, number>,
+): WordSwitchStepResult | null {
+  for (const ws of course.wordSwitches) {
+    const stepIdx = stepsByTask.get(ws.taskId) ?? 0;
+    if (stepIdx >= ws.correctOrder.length) continue;
+    for (const plate of ws.plates) {
+      const { lx, lz } = worldToLocalXZ(px, pz, plate.x, plate.z, plate.yaw);
+      const hw = plate.width * 0.5 + playerRadius * 0.3;
+      const hl = plate.length * 0.5 + playerRadius * 0.3;
+      if (Math.abs(lx) <= hw && Math.abs(lz) <= hl && Math.abs(py - plate.y) <= 0.85) {
+        const matched = plate.expectedIndices.includes(stepIdx);
+        return {
+          wordSwitch: ws,
+          plate,
+          matched,
+          stepIndex: stepIdx,
+          completed: matched && stepIdx + 1 >= ws.correctOrder.length,
         };
       }
     }
@@ -1758,8 +2368,9 @@ export function evaluateCourseGates(
     const { lx, lz } = worldToLocalXZ(px, pz, gate.x, gate.z, gate.yaw);
     if (
       !triggeredGate &&
-      lz <= 2.3 &&
-      lz >= -2.6 &&
+      gate.interactionMode === "modal" &&
+      lz <= 2.4 &&
+      lz >= -2.7 &&
       Math.abs(lx) <= gate.width * 0.56 &&
       Math.abs(py - gate.y) <= 4.2
     ) {
@@ -1771,8 +2382,8 @@ export function evaluateCourseGates(
   const finLoc = worldToLocalXZ(px, pz, course.finish.x, course.finish.z, course.finish.yaw);
   const reachedFinish =
     canCrossFinish &&
-    finLoc.lz <= 2.5 &&
-    finLoc.lz >= -4.5 &&
+    finLoc.lz <= 2.6 &&
+    finLoc.lz >= -4.8 &&
     Math.abs(finLoc.lx) <= course.finish.width * 0.58 &&
     Math.abs(py - course.finish.y) <= 4.5;
 

@@ -187,6 +187,28 @@ class RunnerSoundFX {
     this.tone({ freq: 340, endFreq: 105, type: "sine", gain: 0.085, dur: 0.34 });
   }
 
+  playWallShatter() {
+    this.tone({ freq: 440, endFreq: 880, type: "triangle", gain: 0.1, dur: 0.14 });
+    this.tone({ freq: 659.25, endFreq: 1318.5, type: "sine", gain: 0.09, dur: 0.2, delay: 0.05 });
+  }
+
+  playBrickBounce() {
+    this.tone({ freq: 185, endFreq: 85, type: "sawtooth", gain: 0.12, dur: 0.18 });
+    this.tone({ freq: 130, endFreq: 68, type: "square", gain: 0.07, dur: 0.16, delay: 0.04 });
+  }
+
+  playSwitchStep(stepIdx = 0) {
+    const base = 440 * Math.pow(1.12246, Math.min(8, Math.max(0, stepIdx)));
+    this.tone({ freq: base, endFreq: base * 1.15, type: "triangle", gain: 0.095, dur: 0.13 });
+  }
+
+  playBridgeComplete() {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, idx) => {
+      this.tone({ freq: f, type: "sine", gain: 0.085, dur: 0.18, delay: idx * 0.055 });
+    });
+  }
+
   playVictory() {
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((f, idx) => {

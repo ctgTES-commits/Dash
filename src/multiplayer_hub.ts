@@ -178,13 +178,13 @@ function sanitizeMpPose(
 
   return {
     mode,
-    x: clampMpRound(raw.x, -240, 240, 1000, fallback.x),
-    y: clampMpRound(raw.y, -20, 600, 1000, fallback.y),
-    z: clampMpRound(raw.z, -240, 240, 1000, fallback.z),
+    x: clampMpRound(raw.x, -900, 900, 1000, fallback.x),
+    y: clampMpRound(raw.y, -24, 600, 1000, fallback.y),
+    z: clampMpRound(raw.z, -900, 900, 1000, fallback.z),
     yaw: sanitizeMpYaw(raw.yaw, fallback.yaw),
     pitch: clampMpRound(raw.pitch, -1.6, 1.6, 1000, fallback.pitch),
-    vx: clampMpRound(raw.vx, -25, 25, 100, fallback.vx),
-    vz: clampMpRound(raw.vz, -25, 25, 100, fallback.vz),
+    vx: clampMpRound(raw.vx, -48, 48, 100, fallback.vx),
+    vz: clampMpRound(raw.vz, -48, 48, 100, fallback.vz),
     anim,
     ride: sanitizeMpOptionalId(raw.ride, MP_RIDE_ID_RE, fallback.ride),
     seat,
@@ -673,9 +673,9 @@ export class MultiplayerHub {
       session.lastSlapMs = now;
       session.state.lastSeenAt = now;
 
-      const ax = clampMpRound(rawEvent.x, -240, 240, 1000, session.state.x);
-      const ay = clampMpRound(rawEvent.y, -20, 600, 1000, session.state.y);
-      const az = clampMpRound(rawEvent.z, -240, 240, 1000, session.state.z);
+      const ax = clampMpRound(rawEvent.x, -480, 480, 1000, session.state.x);
+      const ay = clampMpRound(rawEvent.y, -24, 600, 1000, session.state.y);
+      const az = clampMpRound(rawEvent.z, -480, 480, 1000, session.state.z);
       const ayaw = sanitizeMpYaw(rawEvent.yaw, session.state.yaw);
       const aLevel =
         rawEvent.level !== undefined
@@ -699,7 +699,7 @@ export class MultiplayerHub {
       const fx = rawDirX / dLen;
       const fz = rawDirZ / dLen;
 
-      // Pick nearest opponent in same room and level within reach (3.2m)
+      // Pick nearest opponent in same room and level within reach (3.8m)
       let bestTarget: ClientSession | null = null;
       let bestScore = Infinity;
       for (const peer of this.sessions.values()) {
@@ -709,16 +709,16 @@ export class MultiplayerHub {
         if (peer.state.room === "lobby") continue;
         if (now - peer.state.lastSeenAt > MP_STALE_TIMEOUT_MS) continue;
         if ((peer.state.level ?? 1) !== aLevel) continue;
-        if (Math.abs(peer.state.y - ay) > 2.3) continue;
+        if (Math.abs(peer.state.y - ay) > 2.6) continue;
 
         const dx = peer.state.x - ax;
         const dz = peer.state.z - az;
         const dist = Math.hypot(dx, dz);
-        if (dist > 3.2) continue;
+        if (dist > 3.8) continue;
 
         const dot = dist > 0.05 ? (dx / dist) * fx + (dz / dist) * fz : 1;
-        if (dot < -0.35 && dist > 1.25) continue;
-        const score = dist - dot * 0.6;
+        if (dot < -0.35 && dist > 1.5) continue;
+        const score = dist - dot * 0.65;
         if (score < bestScore) {
           bestScore = score;
           bestTarget = peer;
@@ -744,9 +744,9 @@ export class MultiplayerHub {
         targetId: bestTarget ? bestTarget.state.id : null,
         targetName: bestTarget ? (bestTarget.state.name || "Runner") : null,
         kx: Math.round(kx * 1000) / 1000,
-        ky: 7.4,
+        ky: 10.6,
         kz: Math.round(kz * 1000) / 1000,
-        stunSec: 1.15,
+        stunSec: 1.48,
         ax,
         ay,
         az,

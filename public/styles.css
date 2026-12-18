@@ -1879,10 +1879,98 @@ body {
   color: #f5f7f6;
 }
 
-/* ---------------- 10s Countdown TNT Defusal Modal ---------------- */
+.world-prompt-banner {
+  position: fixed;
+  top: max(84px, calc(env(safe-area-inset-top, 12px) + 70px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  width: min(92vw, 560px);
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: rgba(22, 27, 24, 0.94);
+  border: 2px solid #f4c44e;
+  color: #ffffff;
+  box-shadow: var(--shadow-card);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: center;
+}
+
+.world-prompt-banner.is-bridge {
+  border-color: #5ef28c;
+}
+
+.world-prompt-banner.is-wrong {
+  border-color: #ff4d4d;
+  background: rgba(54, 16, 16, 0.95);
+}
+
+.world-prompt-eyebrow {
+  font-size: 0.7rem;
+  font-weight: 820;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #f4c44e;
+}
+
+.world-prompt-banner.is-bridge .world-prompt-eyebrow {
+  color: #5ef28c;
+}
+
+.world-prompt-text {
+  font-size: 1.06rem;
+  font-weight: 800;
+  line-height: 1.3;
+  color: #ffffff;
+}
+
+.world-prompt-sub {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #d6e4dc;
+}
+
+/* ---------------- Compact Top-Right 10s Countdown TNT Defusal Card ---------------- */
+.modal-overlay.is-tnt-overlay {
+  background: transparent;
+  pointer-events: none;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: max(76px, calc(env(safe-area-inset-top, 12px) + 64px)) 16px 16px;
+}
+
 .tnt-card {
+  pointer-events: auto;
+  width: min(92vw, 336px);
+  padding: 14px 16px;
+  gap: 10px;
   border-color: #c62828;
   box-shadow: 0 20px 52px rgba(145, 22, 22, 0.34), 0 4px 12px rgba(15, 28, 18, 0.14);
+}
+
+.tnt-card .gr-title {
+  font-size: 1.06rem;
+}
+
+.tnt-card .gr-topic {
+  font-size: 0.78rem;
+}
+
+.tnt-card .math-prompt-card {
+  padding: 10px 12px;
+}
+
+.tnt-card .math-prompt-text {
+  font-size: 1.48rem;
+}
+
+.tnt-card .math-options-grid .gr-option-btn {
+  min-height: 44px;
+  font-size: 1.04rem;
+  padding: 7px 10px;
 }
 
 .tnt-card.is-urgent {
@@ -1890,17 +1978,21 @@ body {
   box-shadow: 0 0 0 3px rgba(255, 56, 43, 0.32), 0 20px 52px rgba(168, 18, 18, 0.42);
 }
 
-.tnt-timer-bar {
+.gr-level-tag.is-tnt {
+  color: #b71c1c;
+}
+
+.tnt-timer-wrap {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 7px 11px;
   border-radius: 12px;
   background: #fff1ef;
   border: 1.5px solid rgba(198, 40, 40, 0.35);
 }
 
-.tnt-timer-track {
+.tnt-timer-bar {
   flex: 1;
   height: 10px;
   border-radius: 99px;
@@ -1915,16 +2007,20 @@ body {
   transition: width 0.08s linear;
 }
 
-.tnt-timer-pill {
-  min-width: 58px;
+.tnt-timer-fill.is-urgent {
+  background: #ff1744;
+}
+
+.tnt-timer-text {
+  min-width: 56px;
   text-align: right;
-  font-size: 1.08rem;
+  font-size: 1.02rem;
   font-weight: 860;
   color: #b71c1c;
   font-variant-numeric: tabular-nums;
 }
 
-.tnt-timer-pill.is-urgent {
+.tnt-timer-text.is-urgent {
   color: #ff1744;
   transform: scale(1.06);
 }
@@ -1946,7 +2042,7 @@ body {
   padding: 8px 11px;
 }
 
-.mistake-review-box {
+.mistake-review {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1954,7 +2050,7 @@ body {
   padding-top: 12px;
 }
 
-.mistake-review-heading {
+.mistake-review-title {
   font-size: 0.86rem;
   font-weight: 800;
   color: var(--ink);
@@ -1962,7 +2058,7 @@ body {
   letter-spacing: 0.04em;
 }
 
-.mistake-perfect-note {
+.mistake-perfect-banner {
   padding: 10px 12px;
   border-radius: 12px;
   background: #edf8f1;
@@ -1991,13 +2087,13 @@ body {
   gap: 5px;
 }
 
-.mistake-prompt {
+.mistake-item-prompt {
   font-size: 0.88rem;
   font-weight: 720;
   color: var(--ink);
 }
 
-.mistake-diff {
+.mistake-item-answers {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -2014,7 +2110,7 @@ body {
   font-weight: 760;
 }
 
-.mistake-exp {
+.mistake-item-exp {
   font-size: 0.8rem;
   line-height: 1.38;
   color: var(--ink-muted);
