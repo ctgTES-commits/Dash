@@ -16,6 +16,7 @@ import {
   sampleCourseTrackProgress,
 } from "./runner_course";
 import { ClassroomHub } from "./classroom_hub";
+import { MultiplayerHub } from "./multiplayer_hub";
 import { checkMathQuizAnswer, generateMathQuizQuestion } from "./math_quiz";
 import { encodeQrMatrix, renderQrSvg } from "./qr_svg";
 import {
@@ -55,18 +56,26 @@ test("all 6 winding courses build 10 gates, turns, ramps, jump pads, crumbling s
       `Level ${lvl} must include crumbling stepping platforms`,
     );
     assert.ok(
-      course.platforms.some((p) => p.width <= 4.6),
-      `Level ${lvl} must include narrow choke bridges (Engstellen)`,
+      course.platforms.some((p) => p.kind === "static" && p.width <= 10.0),
+      `Level ${lvl} must include 20-player narrow choke bridges (Engstellen <= 10m vs 22m roads)`,
+    );
+    assert.ok(
+      course.platforms.some((p) => p.kind === "static" && p.width >= 20.0),
+      `Level ${lvl} must include ultra-wide main roads (>= 20m) for 20 students`,
+    );
+    assert.ok(
+      course.climbZones.some((z) => z.corridorWidth >= 10.0),
+      `Level ${lvl} 2D climb ledges must be wide enough (>= 10m) for 20 students`,
     );
     assert.ok(
       course.obstacles.some((o) => o.kind === "jumppad"),
       `Level ${lvl} must include jump pads`,
     );
 
-    // Every platform, gate, and finish stays inside [-700, 700] (within MultiplayerHub [-900, 900])
+    // Every platform, gate, and finish stays inside [-820, 820] (within MultiplayerHub [-900, 900])
     for (const p of course.platforms) {
       assert.ok(
-        Math.abs(p.x) <= 700 && Math.abs(p.z) <= 700,
+        Math.abs(p.x) <= 820 && Math.abs(p.z) <= 820,
         `Level ${lvl} platform ${p.id} out of bounds: (${p.x}, ${p.z})`,
       );
     }
@@ -609,6 +618,136 @@ test("multiplayer gate isolation: student gate answers remain strictly per-stude
     const p = ev.payload as Record<string, unknown>;
     assert.equal("unlockedGateIndex" in p, false);
     assert.equal("answeredTaskIds" in p, false);
+  }
+});
+
+test("MultiplayerHub keeps peers visible with unclipped wide-world (-900..900) poses and distant slap targeting", () => {
+  const mpHub = new MultiplayerHub({ isSlapEnabled: () => true });
+  try {
+    const joinA = mpHub.handleHttpSync({
+      events: [
+        {
+          t: "hello",
+          name: "Lina",
+          roomCode: "KLASSE4A",
+          level: 2,
+          mode: "walk",
+          x: -520,
+          y: 12.5,
+          z: -640,
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vz: 0,
+          anim: "idle",
+          ride: null,
+          seat: 0,
+          room: null,
+        },
+      ],
+    });
+    assert.equal(joinA.ok, true);
+    const welcomeA = joinA.messages.find((m) => (m as { type?: string }).type === "mp_welcome") as
+      | { selfId: string; players: unknown[] }
+      | undefined;
+    assert.ok(welcomeA);
+
+    const joinB = mpHub.handleHttpSync({
+      events: [
+        {
+          t: "hello",
+          name: "Timo",
+          roomCode: "KLASSE4A",
+          level: 2,
+          mode: "walk",
+          x: -521.5,
+          y: 12.5,
+          z: -641.2,
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vz: 0,
+          anim: "walk",
+          ride: null,
+          seat: 0,
+          room: null,
+        },
+      ],
+    });
+    assert.equal(joinB.ok, true);
+    const welcomeB = joinB.messages.find((m) => (m as { type?: string }).type === "mp_welcome") as
+      | {
+          selfId: string;
+          players: Array<{ id: string; name: string; x: number; z: number; room: string | null; level?: number }>;
+        }
+      | undefined;
+    assert.ok(welcomeB && welcomeB.players.length === 1);
+    const linaInWelcome = welcomeB.players[0];
+    assert.equal(linaInWelcome.name, "Lina");
+    assert.equal(linaInWelcome.x, -520);
+    assert.equal(linaInWelcome.z, -640);
+    assert.equal(linaInWelcome.room, null);
+    assert.equal(linaInWelcome.level, 2);
+
+    // Move B even further along wide course and check A receives exact unclipped mp_pose with level
+    mpHub.handleHttpSync({
+      sessionId: joinB.sessionId,
+      events: [
+        {
+          t: "pose",
+          mode: "walk",
+          x: -521.2,
+          y: 12.5,
+          z: -641.0,
+          yaw: 0,
+          pitch: 0,
+          vx: 26.5,
+          vz: -24.5,
+          anim: "run",
+          ride: null,
+          seat: 0,
+          room: null,
+          level: 2,
+        },
+      ],
+    });
+
+    const pollA = mpHub.handleHttpSync({ sessionId: joinA.sessionId, events: [] });
+    const poseMsg = pollA.messages.find((m) => (m as { type?: string }).type === "mp_pose") as
+      | { x: number; z: number; vx: number; vz: number; room: string | null; level?: number }
+      | undefined;
+    assert.ok(poseMsg, "Student A must receive Student B pose");
+    assert.equal(poseMsg.x, -521.2);
+    assert.equal(poseMsg.z, -641.0);
+    assert.equal(poseMsg.vx, 26.5);
+    assert.equal(poseMsg.room, null);
+    assert.equal(poseMsg.level, 2);
+
+    // Slap far down the wide course (-520, -640) must find and knock Student B cleanly
+    const slapRes = mpHub.handleHttpSync({
+      sessionId: joinA.sessionId,
+      events: [
+        {
+          t: "slap",
+          x: -520,
+          y: 12.5,
+          z: -640,
+          yaw: 0.78,
+          dirX: -0.7,
+          dirZ: -0.7,
+          level: 2,
+        },
+      ],
+    });
+    const slapBroadcast = slapRes.messages.find((m) => (m as { type?: string }).type === "mp_slap") as
+      | { targetId: string | null; ax: number; az: number }
+      | undefined;
+    assert.ok(slapBroadcast, "Slap event must broadcast");
+    assert.equal(slapBroadcast.targetId, welcomeB.selfId);
+    assert.equal(slapBroadcast.ax, -520);
+    assert.equal(slapBroadcast.az, -640);
+  } finally {
+    mpHub.dispose();
   }
 });
 

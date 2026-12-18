@@ -982,7 +982,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     const armLen = obs.armLength || 4.9;
     const swingAmp = obs.swingAmp || 0.96;
     const rad = obs.hammerRadius || 1.25;
-    const span = Math.max(6.4, armLen * Math.sin(swingAmp) + rad + 1.15);
+    const span = Math.max(7.4, armLen * Math.sin(swingAmp) + rad + 1.4);
 
     // Support gantry frame
     const frameVox = new Vox(303);
@@ -1352,7 +1352,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       emissiveIntensity: 0.38,
       roughness: 0.35,
     });
-    const signMesh = new THREE.Mesh(new THREE.BoxGeometry(Math.min(wall.totalWidth, 13.8), 2.4, 0.32), signMat);
+    const signMesh = new THREE.Mesh(new THREE.BoxGeometry(Math.min(wall.totalWidth, 18.0), 2.5, 0.32), signMat);
     signMesh.position.set(0, wall.height + 3.65, 0.35);
     grp.add(signMesh);
 
@@ -1394,12 +1394,12 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     signPos.position.set(ws.courtyardX, ws.courtyardY, ws.courtyardZ);
     signPos.rotation.y = ws.yaw || 0;
     const postMat = createOwnedMaterial({ color: theme.trackTrim, roughness: 0.6 });
-    for (const sx of [-5.8, 5.8]) {
+    for (const sx of [-7.6, 7.6]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.55, 6.2, 0.55), postMat);
       post.position.set(sx, 3.1, -6.2);
       signPos.add(post);
     }
-    const board = new THREE.Mesh(new THREE.BoxGeometry(12.6, 2.35, 0.34), signMat);
+    const board = new THREE.Mesh(new THREE.BoxGeometry(15.6, 2.5, 0.34), signMat);
     board.position.set(0, 5.8, -6.2);
     signPos.add(board);
     grp.add(signPos);
@@ -3388,7 +3388,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     }
 
     stepParticles(visDt);
-    remoteMgr.step(visDt, nowSec);
+    remoteMgr.step(visDt, nowSec, {
+      localRoomId: null,
+      localLevel: currentLevel,
+      interiorOrigin: { x: 0, y: 0, z: 0 },
+    });
     updateChaseCamera(visDt, nowSec);
 
     renderer.render(scene, camera);
@@ -3666,7 +3670,8 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         anim,
         ride: null,
         seat: 0,
-        room: gameState === "playing" ? `lvl-${currentLevel}` : "lobby",
+        room: null,
+        level: currentLevel,
       };
     },
     syncMultiplayerWelcome(players) {

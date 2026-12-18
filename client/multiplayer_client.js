@@ -81,19 +81,25 @@ function normalizeClientPose(raw) {
       ? Math.max(0, Math.min(3, Math.trunc(src.seat)))
       : 0;
 
+  const level =
+    typeof src.level === "number" && Number.isFinite(src.level)
+      ? Math.max(1, Math.min(20, Math.trunc(src.level)))
+      : undefined;
+
   return {
     mode,
-    x: clampRound(src.x, -240, 240, 1000, 0),
-    y: clampRound(src.y, -20, 600, 1000, 0),
-    z: clampRound(src.z, -240, 240, 1000, 0),
+    x: clampRound(src.x, -900, 900, 1000, 0),
+    y: clampRound(src.y, -24, 600, 1000, 0),
+    z: clampRound(src.z, -900, 900, 1000, 0),
     yaw: wrapYaw(src.yaw, 0),
     pitch: clampRound(src.pitch, -1.6, 1.6, 1000, 0),
-    vx: clampRound(src.vx, -25, 25, 100, 0),
-    vz: clampRound(src.vz, -25, 25, 100, 0),
+    vx: clampRound(src.vx, -48, 48, 100, 0),
+    vz: clampRound(src.vz, -48, 48, 100, 0),
     anim,
     ride: sanitizeOptionalId(src.ride, RIDE_ID_RE),
     seat,
     room: sanitizeOptionalId(src.room, ROOM_ID_RE),
+    ...(level !== undefined ? { level } : {}),
   };
 }
 
@@ -132,7 +138,8 @@ function shouldSendPoseUpdate(nextPose, prevPose, nowMs, lastSentMs) {
     nextPose.anim !== prevPose.anim ||
     nextPose.ride !== prevPose.ride ||
     nextPose.seat !== prevPose.seat ||
-    nextPose.room !== prevPose.room
+    nextPose.room !== prevPose.room ||
+    nextPose.level !== prevPose.level
   ) {
     return true;
   }
@@ -394,9 +401,9 @@ export function createMultiplayerClient(options = {}) {
     const src = info && typeof info === "object" ? info : {};
     const ok = safeSendJson({
       t: "slap",
-      x: clampRound(src.x, -240, 240, 1000, 0),
-      y: clampRound(src.y, -20, 600, 1000, 0),
-      z: clampRound(src.z, -240, 240, 1000, 0),
+      x: clampRound(src.x, -900, 900, 1000, 0),
+      y: clampRound(src.y, -24, 600, 1000, 0),
+      z: clampRound(src.z, -900, 900, 1000, 0),
       yaw: wrapYaw(src.yaw, 0),
       dirX: clampRound(src.dirX, -1, 1, 1000, 0),
       dirZ: clampRound(src.dirZ, -1, 1, 1000, -1),

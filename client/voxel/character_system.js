@@ -1408,7 +1408,7 @@ function createNameplateSprite(rawName, rawLevel = 0) {
       tex.needsUpdate = true;
     }
 
-    const worldH = 0.22;
+    const worldH = 0.34;
     const worldW = worldH * (canvas.width / canvas.height);
     sprite.scale.set(worldW, worldH, 1);
   }
@@ -1589,6 +1589,13 @@ export class RemotePlayerManager {
     peer.room = nextRoom;
     peer.packetAge = 0;
 
+    if (typeof poseMsg.level === "number" && Number.isFinite(poseMsg.level)) {
+      const nextLvl = Math.trunc(poseMsg.level);
+      if (nextLvl !== peer.level) {
+        peer.level = nextLvl;
+        peer.nameplate?.userData?.setLabel?.(peer.name, peer.level || 0);
+      }
+    }
     if (peer.anim === "wave" && peer.waveTimer <= 0.1) {
       peer.waveTimer = 0.35;
     }
@@ -1695,6 +1702,10 @@ export class RemotePlayerManager {
   step(dt = 0.016, t = 0, ctx = {}) {
     const safeDt = Math.max(0.0005, Math.min(0.1, Number(dt) || 0.016));
     const localRoomId = ctx.localRoomId || null;
+    const localLevel =
+      typeof ctx.localLevel === "number" && Number.isFinite(ctx.localLevel)
+        ? Math.trunc(ctx.localLevel)
+        : 0;
     const io = ctx.interiorOrigin || { x: 0, y: 520, z: 0 };
     const resolveRidePose = ctx.resolveRidePose || null;
     const getGroundHeight = ctx.getGroundHeight || null;
@@ -1713,19 +1724,28 @@ export class RemotePlayerManager {
         }
       }
 
-      // Visibility gating by room vs exterior
-      if (peer.room) {
+      const roomTag = typeof peer.room === "string" ? peer.room : "";
+      const isRunnerTag = roomTag === "lobby" || /^lvl-\d+$/.test(roomTag);
+      const isLegacyInterior = Boolean(peer.room) && !isRunnerTag;
+      let peerLevel = peer.level || 0;
+      if (!peerLevel && isRunnerTag && roomTag.startsWith("lvl-")) {
+        peerLevel = Math.trunc(Number(roomTag.slice(4))) || 0;
+      }
+
+      // Visibility gating by room / course level
+      if (isLegacyInterior) {
         const vis = localRoomId === peer.room;
         peer.rig.root.visible = vis;
         if (!vis) continue;
       } else {
-        const vis = localRoomId === null;
+        const levelMatch = !localLevel || !peerLevel || localLevel === peerLevel;
+        const vis = localRoomId === null && levelMatch;
         peer.rig.root.visible = vis;
         if (!vis) continue;
       }
 
       // 1. Riding an island transit vehicle
-      if (!peer.room && peer.ride && typeof resolveRidePose === "function") {
+      if (!isLegacyInterior && peer.ride && typeof resolveRidePose === "function") {
         const rPose = resolveRidePose(peer.ride, peer.seat || 0);
         if (rPose && Number.isFinite(rPose.x) && Number.isFinite(rPose.z)) {
           const ry = Number.isFinite(rPose.y) ? rPose.y : 0.45;
@@ -1762,7 +1782,7 @@ export class RemotePlayerManager {
       let goalY = peer.ty;
       let goalZ = peer.tz + peer.vz * projSec;
 
-      if (peer.room) {
+      if (isLegacyInterior) {
         // Support both room-local [-5..5, 0, -5..5] and already-offset interior world coords
         if (Math.abs(goalY - io.y) > 40) {
           goalX += io.x;

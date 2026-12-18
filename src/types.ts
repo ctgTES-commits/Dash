@@ -342,6 +342,7 @@ export interface MultiplayerPose {
   ride: string | null;
   seat: number;
   room: string | null;
+  level?: number;
 }
 
 export interface MultiplayerPlayerState extends MultiplayerPose {

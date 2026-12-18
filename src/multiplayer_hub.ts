@@ -586,12 +586,17 @@ export class MultiplayerHub {
 
     if (t === "pose") {
       const nextPose = sanitizeMpPose(rawEvent, session.state);
-      session.state = { ...session.state, ...nextPose, lastSeenAt: now };
+      const nextLevel =
+        rawEvent.level !== undefined
+          ? sanitizeMpLevel(rawEvent.level, session.state.level ?? 1)
+          : (session.state.level ?? 1);
+      session.state = { ...session.state, ...nextPose, level: nextLevel, lastSeenAt: now };
       if (session.state.joined) {
         this.broadcastLocalExcept(session.sessionId, session.state.roomCode || "PUBLIC", {
           type: "mp_pose",
           id: session.state.id,
           ...nextPose,
+          level: nextLevel,
         });
       }
       return;
@@ -673,9 +678,9 @@ export class MultiplayerHub {
       session.lastSlapMs = now;
       session.state.lastSeenAt = now;
 
-      const ax = clampMpRound(rawEvent.x, -480, 480, 1000, session.state.x);
+      const ax = clampMpRound(rawEvent.x, -900, 900, 1000, session.state.x);
       const ay = clampMpRound(rawEvent.y, -24, 600, 1000, session.state.y);
-      const az = clampMpRound(rawEvent.z, -480, 480, 1000, session.state.z);
+      const az = clampMpRound(rawEvent.z, -900, 900, 1000, session.state.z);
       const ayaw = sanitizeMpYaw(rawEvent.yaw, session.state.yaw);
       const aLevel =
         rawEvent.level !== undefined
@@ -709,12 +714,12 @@ export class MultiplayerHub {
         if (peer.state.room === "lobby") continue;
         if (now - peer.state.lastSeenAt > MP_STALE_TIMEOUT_MS) continue;
         if ((peer.state.level ?? 1) !== aLevel) continue;
-        if (Math.abs(peer.state.y - ay) > 2.6) continue;
+        if (Math.abs(peer.state.y - ay) > 2.8) continue;
 
         const dx = peer.state.x - ax;
         const dz = peer.state.z - az;
         const dist = Math.hypot(dx, dz);
-        if (dist > 3.8) continue;
+        if (dist > 4.2) continue;
 
         const dot = dist > 0.05 ? (dx / dist) * fx + (dz / dist) * fz : 1;
         if (dot < -0.35 && dist > 1.5) continue;

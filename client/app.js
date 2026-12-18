@@ -1319,6 +1319,8 @@ async function handleReachFinishCrown(runSummary) {
 
 // ---------------- Engine, Classroom & Avatar Initialization ----------------
 
+let mpClient = null;
+
 const engine = createRunnerEngine(worldCanvas, {
   onCourseLoaded(course) {
     if (hudLevelLabel && course) {
@@ -1329,6 +1331,10 @@ const engine = createRunnerEngine(worldCanvas, {
     }
     if (course?.gates) {
       buildGateHudElements(course);
+    }
+    if (mpClient) {
+      mpClient.sendProfile(engine.getLocalAppearance());
+      mpClient.forcePoseSync();
     }
   },
   onHudUpdate(info) {
@@ -1577,7 +1583,7 @@ const classroomCtrl = createClassroomController({
   },
 });
 
-const mpClient = createMultiplayerClient({
+mpClient = createMultiplayerClient({
   multiplayerEnabled: true,
   getLocalPose: () => engine.getLocalMultiplayerPose(),
   getLocalProfile: () => engine.getLocalAppearance(),
