@@ -54,7 +54,7 @@ export interface CoursePlatform {
   yStart?: number;
   yEnd?: number;
   // Optional moving platform oscillation
-  moveAxis?: "x" | "z" | "y" | "lateral";
+  moveAxis?: "x" | "z" | "y" | "lateral" | "forward";
   moveAmp?: number;
   moveSpeed?: number;
   movePhase?: number;
@@ -74,6 +74,7 @@ export interface CoursePlatform {
   taskId?: string;
   // Optional checkpoint / gate linkage
   gateIndex?: number; // 0..9+
+  midClimbCheckpoint?: boolean;
   colorOverride?: string;
 }
 
@@ -250,6 +251,19 @@ export interface CourseClimbZone {
   corridorWidth: number;
 }
 
+export interface CourseWall {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  width: number;
+  length: number;
+  height: number;
+  wallJump?: boolean;
+  colorOverride?: string;
+}
+
 export interface RunnerCourse {
   level: number;
   stationId: string;
@@ -263,6 +277,7 @@ export interface RunnerCourse {
   totalLength: number;
   waypoints: CourseWaypoint[];
   platforms: CoursePlatform[];
+  walls: CourseWall[];
   obstacles: CourseObstacle[];
   enemies: CourseEnemy[];
   gates: CourseQuestionGate[];
@@ -388,6 +403,7 @@ class CourseBuilder {
   public readonly station: GrammarStationSpec;
   public readonly speedScale: number;
   public readonly platforms: CoursePlatform[] = [];
+  public readonly walls: CourseWall[] = [];
   public readonly obstacles: CourseObstacle[] = [];
   public readonly enemies: CourseEnemy[] = [];
   public readonly gates: CourseQuestionGate[] = [];
@@ -593,162 +609,297 @@ class CourseBuilder {
   }
 
   /**
-   * Dead-Cells-style 2D Side-View Vertical Climbing Wall!
-   * Transitions camera laterally so players scale vertical ledges, trampolines & elevators,
-   * then smoothly restores the 3D chase camera upon reaching the summit landing.
+   * Dead-Cells / Celeste-style Multi-Tier 2D Side-View Vertical Climbing Citadel!
+   * Transitions camera laterally so 20 classmates climb a wide switchback tower featuring
+   * trampolines, a 2D gliding shuttle platform, crumbling bridge, mid-climb checkpoint pad,
+   * twin wall-jump chimney (+ accessible Y-elevator route), ice rampart with hazards & TNT,
+   * then smoothly restores the 3D chase camera upon reaching the summit plaza.
    */
-  public addVerticalClimbTower(riseTotal = 16.0): CoursePlatform {
-    const startLanding = this.addStraight(10.0, 18.0, { gapBefore: 1.4 });
+  public addVerticalClimbTower(riseTotal = 24.5): CoursePlatform {
+    const startLanding = this.addStraight(10.0, 21.0, { gapBefore: 1.4 });
     const { fx, fz } = forwardVec(this.yaw);
-    const zoneStartX = this.x;
-    const zoneStartZ = this.z;
+    const anchorX = this.x;
+    const anchorZ = this.z;
     const baseY = this.y;
-    const ledgeWidth = 11.5;
+    const ledgeWidth = 13.0;
+    const atF = (f: number) => ({
+      x: anchorX + fx * f,
+      z: anchorZ + fz * f,
+    });
 
-    // Step 1: Base trampoline launch ledge
-    const ledge1Len = 9.5;
-    const ledge1 = {
+    // Stage 1: Entry Base Deck + Trampoline #1 (F: 0 .. 14, Y: baseY)
+    const p1 = atF(7.0);
+    this.platforms.push({
       id: this.uid("climb1"),
-      kind: "static" as const,
-      x: this.x + fx * (ledge1Len * 0.5),
-      y: this.y,
-      z: this.z + fz * (ledge1Len * 0.5),
-      width: ledgeWidth,
-      length: ledge1Len,
-      thickness: 1.4,
-      yaw: this.yaw,
-      colorOverride: "#cbd5e1",
-    };
-    this.platforms.push(ledge1);
-    this.obstacles.push({
-      id: this.uid("clpad1"),
-      kind: "jumppad",
-      x: this.x + fx * (ledge1Len - 2.6),
-      y: this.y,
-      z: this.z + fz * (ledge1Len - 2.6),
-      yaw: this.yaw,
-      width: 8.6,
-      length: 4.2,
-      jumpVy: 20.2,
-      forwardBoost: 9.2,
-    });
-    this.advance(ledge1Len + 1.5, 4.2);
-
-    // Step 2: Second high stone ledge with enemy + TNT crate
-    const ledge2Len = 11.5;
-    const l2x = this.x + fx * (ledge2Len * 0.5);
-    const l2z = this.z + fz * (ledge2Len * 0.5);
-    const ledge2: CoursePlatform = {
-      id: this.uid("climb2"),
       kind: "static",
-      x: l2x,
-      y: this.y,
-      z: l2z,
+      x: p1.x,
+      y: baseY,
+      z: p1.z,
       width: ledgeWidth,
-      length: ledge2Len,
-      thickness: 1.4,
-      yaw: this.yaw,
-      colorOverride: "#cbd5e1",
-    };
-    this.platforms.push(ledge2);
-    this.addEnemyAt("hopper_slime", l2x, this.y, l2z, this.yaw, {
-      patrolAxis: "forward",
-      patrolSpan: 3.2,
-      speed: 1.4,
-    });
-    this.addTntCrateAt(ledge2, { lateral: -3.2, forward: 2.6 });
-    this.advance(ledge2Len + 1.5, 3.6);
-
-    // Step 3: Vertical moving elevator lift
-    const elevLen = 8.8;
-    const ex = this.x + fx * (elevLen * 0.5);
-    const ez = this.z + fz * (elevLen * 0.5);
-    this.platforms.push({
-      id: this.uid("clelev"),
-      kind: "moving",
-      x: ex,
-      y: this.y + 1.6,
-      z: ez,
-      width: ledgeWidth,
-      length: elevLen,
-      thickness: 1.3,
-      yaw: this.yaw,
-      moveAxis: "y",
-      moveAmp: 2.2,
-      moveSpeed: 1.35 * this.speedScale,
-      movePhase: 0,
-    });
-    this.addStarAt(ex, this.y + 3.2, ez);
-    this.advance(elevLen + 1.5, 3.8);
-
-    // Step 4: Trampoline boost ledge up to final high wall tier
-    const ledge4Len = 9.5;
-    const l4x = this.x + fx * (ledge4Len * 0.5);
-    const l4z = this.z + fz * (ledge4Len * 0.5);
-    this.platforms.push({
-      id: this.uid("climb4"),
-      kind: "ice",
-      x: l4x,
-      y: this.y,
-      z: l4z,
-      width: ledgeWidth,
-      length: ledge4Len,
-      thickness: 1.4,
-      yaw: this.yaw,
-      friction: 0.22,
-      colorOverride: "#b7ecff",
-    });
-    this.obstacles.push({
-      id: this.uid("clpad2"),
-      kind: "jumppad",
-      x: this.x + fx * (ledge4Len - 2.6),
-      y: this.y,
-      z: this.z + fz * (ledge4Len - 2.6),
-      yaw: this.yaw,
-      width: 8.6,
-      length: 4.2,
-      jumpVy: 20.6,
-      forwardBoost: 9.6,
-    });
-    const remainingRise = Math.max(3.6, riseTotal - (this.y - baseY));
-    this.advance(ledge4Len + 1.8, remainingRise);
-
-    // Step 5: High Wall Guard Ledge leading onto Summit Plaza
-    const ledge5Len = 10.0;
-    const l5x = this.x + fx * (ledge5Len * 0.5);
-    const l5z = this.z + fz * (ledge5Len * 0.5);
-    this.platforms.push({
-      id: this.uid("climb5"),
-      kind: "static",
-      x: l5x,
-      y: this.y,
-      z: l5z,
-      width: ledgeWidth,
-      length: ledge5Len,
+      length: 14.0,
       thickness: 1.5,
       yaw: this.yaw,
       colorOverride: "#cbd5e1",
     });
-    this.addStarRowOnSegment(l5x, this.y, l5z, this.yaw, -3, 3, 3, 0);
-    this.advance(ledge5Len, 0);
+    const jp1 = atF(11.6);
+    this.obstacles.push({
+      id: this.uid("clpad1"),
+      kind: "jumppad",
+      x: jp1.x,
+      y: baseY,
+      z: jp1.z,
+      yaw: this.yaw,
+      width: 9.0,
+      length: 4.2,
+      jumpVy: 21.2,
+      forwardBoost: 6.2,
+    });
+    this.addStarRowOnSegment(atF(14.5).x, baseY + 3.2, atF(14.5).z, this.yaw, -1.5, 1.5, 2, 0);
 
-    const totalLen = Math.hypot(this.x - zoneStartX, this.z - zoneStartZ);
-    const midX = (zoneStartX + this.x) * 0.5;
-    const midZ = (zoneStartZ + this.z) * 0.5;
+    // Stage 2 (Switchback Left): Upper Landing 2A -> 2D Forward Shuttle -> Crumbling Ledge -> Mid-Climb Checkpoint
+    const yTier2 = baseY + 5.6;
+    const p2a = atF(16.5);
+    this.platforms.push({
+      id: this.uid("climb2a"),
+      kind: "static",
+      x: p2a.x,
+      y: yTier2,
+      z: p2a.z,
+      width: ledgeWidth,
+      length: 12.0,
+      thickness: 1.4,
+      yaw: this.yaw,
+      colorOverride: "#cbd5e1",
+    });
+    this.addEnemyAt("hopper_slime", p2a.x, yTier2, p2a.z, this.yaw, {
+      patrolAxis: "forward",
+      patrolSpan: 3.6,
+      speed: 1.35,
+    });
+
+    // Moving 2D forward-axis shuttle bridging F: 1..8..10 at Y + 7.2
+    const pShuttle = atF(4.0);
+    this.platforms.push({
+      id: this.uid("clshuttle"),
+      kind: "moving",
+      x: pShuttle.x,
+      y: baseY + 7.2,
+      z: pShuttle.z,
+      width: ledgeWidth,
+      length: 7.8,
+      thickness: 1.25,
+      yaw: this.yaw,
+      moveAxis: "forward",
+      moveAmp: 3.8,
+      moveSpeed: 1.15 * this.speedScale,
+      movePhase: 0,
+    });
+    this.addStarAt(pShuttle.x, baseY + 7.6, pShuttle.z);
+    // Visual spinning warning below the shuttle chasm
+    this.addSpinnerAt(pShuttle.x, baseY + 3.6, pShuttle.z, 4.4, 1.45, 0.3);
+
+    // Crumbling bridge step 2B (F: -8.0 .. -1.5, Y + 8.6)
+    const pCrumb = atF(-4.75);
+    this.platforms.push({
+      id: this.uid("clcrumb"),
+      kind: "crumbling",
+      x: pCrumb.x,
+      y: baseY + 8.6,
+      z: pCrumb.z,
+      width: ledgeWidth,
+      length: 6.5,
+      thickness: 1.2,
+      yaw: this.yaw,
+      collapseDelay: 1.05,
+      respawnDelay: 2.0,
+    });
+
+    // Stage 3 Landing: Glowing Mid-Climb Checkpoint Pad (F: -19.5 .. -9.0, Y + 9.4)
+    const yMid = baseY + 9.4;
+    const pCp = atF(-14.25);
+    this.platforms.push({
+      id: this.uid("clcp"),
+      kind: "checkpoint",
+      midClimbCheckpoint: true,
+      x: pCp.x,
+      y: yMid,
+      z: pCp.z,
+      width: ledgeWidth,
+      length: 10.5,
+      thickness: 1.5,
+      yaw: this.yaw,
+      colorOverride: "#22d3ee",
+    });
+
+    // Accessible Left Vertical Y-Elevator Lift + High Bridge Balcony (F: -25 .. -10.5)
+    const pElev = atF(-22.5);
+    this.platforms.push({
+      id: this.uid("clelev"),
+      kind: "moving",
+      x: pElev.x,
+      y: baseY + 13.3,
+      z: pElev.z,
+      width: ledgeWidth,
+      length: 7.0,
+      thickness: 1.3,
+      yaw: this.yaw,
+      moveAxis: "y",
+      moveAmp: 3.85,
+      moveSpeed: 1.15 * this.speedScale,
+      movePhase: 0,
+    });
+
+    const yStage4 = baseY + 17.2;
+    const pHighLeft = atF(-14.5);
+    this.platforms.push({
+      id: this.uid("clhl"),
+      kind: "static",
+      x: pHighLeft.x,
+      y: yStage4,
+      z: pHighLeft.z,
+      width: ledgeWidth,
+      length: 8.0,
+      thickness: 1.4,
+      yaw: this.yaw,
+      colorOverride: "#cbd5e1",
+    });
+    const jpOverChimney = atF(-12.0);
+    this.obstacles.push({
+      id: this.uid("clpad_arch"),
+      kind: "jumppad",
+      x: jpOverChimney.x,
+      y: yStage4,
+      z: jpOverChimney.z,
+      yaw: this.yaw,
+      width: 9.0,
+      length: 3.8,
+      jumpVy: 15.8,
+      forwardBoost: 11.8,
+    });
+
+    // Fast Pro Route: Twin Wall-Jump Chimney (F = -8.8 and F = -1.2)
+    // Right wall ends lower (yStage4 - 0.8) so kicking off Left Wall clears directly onto Stage 4 (F >= 0)!
+    const wLeft = atF(-8.8);
+    this.walls.push({
+      id: this.uid("clwL"),
+      x: wLeft.x,
+      y: yMid + 1.4,
+      z: wLeft.z,
+      yaw: this.yaw,
+      width: ledgeWidth,
+      length: 1.35,
+      height: 7.4,
+      wallJump: true,
+      colorOverride: "#334155",
+    });
+    const wRight = atF(-1.2);
+    this.walls.push({
+      id: this.uid("clwR"),
+      x: wRight.x,
+      y: yMid + 1.4,
+      z: wRight.z,
+      yaw: this.yaw,
+      width: ledgeWidth,
+      length: 1.35,
+      height: 5.4,
+      wallJump: true,
+      colorOverride: "#334155",
+    });
+    const wMid = atF(-5.0);
+    this.addStarAt(wMid.x, yMid + 3.1, wMid.z);
+    this.addStarAt(wMid.x, yMid + 5.3, wMid.z);
+    this.addStarAt(wMid.x, yMid + 7.5, wMid.z);
+
+    // Stage 4: Upper Ice Rampart (F: 0 .. 22.5, Y + 17.2) with Golem + TNT + Bonus Alcove + Summit Jump Pad
+    const pIce = atF(11.25);
+    const icePlat: CoursePlatform = {
+      id: this.uid("clice"),
+      kind: "ice",
+      x: pIce.x,
+      y: yStage4,
+      z: pIce.z,
+      width: ledgeWidth,
+      length: 22.5,
+      thickness: 1.45,
+      yaw: this.yaw,
+      friction: 0.2,
+      colorOverride: "#b7ecff",
+    };
+    this.platforms.push(icePlat);
+    this.addEnemyAt("roller_golem", pIce.x, yStage4, pIce.z, this.yaw, {
+      patrolAxis: "forward",
+      patrolSpan: 5.2,
+      speed: 1.35,
+    });
+    this.addTntCrateAt(icePlat, { lateral: -3.2, forward: -5.4 });
+
+    // Optional elevated Bonus Alcove above ice deck
+    const pAlcove = atF(11.5);
+    this.platforms.push({
+      id: this.uid("clalcove"),
+      kind: "static",
+      x: pAlcove.x,
+      y: yStage4 + 3.8,
+      z: pAlcove.z,
+      width: ledgeWidth * 0.72,
+      length: 6.4,
+      thickness: 0.9,
+      yaw: this.yaw,
+      colorOverride: "#fde68a",
+    });
+    this.addStarRowOnSegment(pAlcove.x, yStage4 + 3.8, pAlcove.z, this.yaw, -2.0, 2.0, 3, 0);
+
+    // Super Trampoline #3 up to Stage 5 Summit
+    const jp3 = atF(20.0);
+    this.obstacles.push({
+      id: this.uid("clpad3"),
+      kind: "jumppad",
+      x: jp3.x,
+      y: yStage4,
+      z: jp3.z,
+      yaw: this.yaw,
+      width: 9.2,
+      length: 4.2,
+      jumpVy: 21.8,
+      forwardBoost: 10.2,
+    });
+
+    // Stage 5: Summit Balcony (F: 24.5 .. 37.5, Y = baseY + riseTotal)
+    const ySummit = baseY + riseTotal;
+    const pSummit = atF(31.0);
+    this.platforms.push({
+      id: this.uid("climb5"),
+      kind: "static",
+      x: pSummit.x,
+      y: ySummit,
+      z: pSummit.z,
+      width: ledgeWidth,
+      length: 13.0,
+      thickness: 1.5,
+      yaw: this.yaw,
+      colorOverride: "#cbd5e1",
+    });
+    this.addStarRowOnSegment(pSummit.x, ySummit, pSummit.z, this.yaw, -4.0, 4.0, 3, 0);
+
+    // ClimbZone bounding all switchback segments from F = -26.0 .. +37.5
+    const minF = -26.0;
+    const maxF = 37.5;
+    const zoneCenter = atF((minF + maxF) * 0.5);
     this.climbZones.push({
       id: this.uid("climbzone"),
-      x: midX,
+      x: zoneCenter.x,
       yBase: baseY,
-      yTop: this.y,
-      z: midZ,
+      yTop: ySummit,
+      z: zoneCenter.z,
       yaw: this.yaw,
-      length: totalLen,
+      length: maxF - minF,
       corridorWidth: ledgeWidth,
     });
 
-    // Summit plaza restores full 3D chase camera!
+    // Advance builder cursor cleanly to Summit Balcony exit and build wide Summit 3D Plaza!
+    this.advance(maxF, riseTotal);
     void startLanding;
-    return this.addStraight(12.0, 22.0);
+    return this.addStraight(14.0, 22.0);
   }
 
   public addHexField(
@@ -1536,6 +1687,7 @@ class CourseBuilder {
       totalLength,
       waypoints: this.waypoints,
       platforms: this.platforms,
+      walls: this.walls,
       obstacles: this.obstacles,
       enemies: this.enemies,
       gates: this.gates,
@@ -1579,7 +1731,7 @@ export function buildRunnerCourse(level: number): RunnerCourse {
       const pre = b.addStraight(18, 22.0);
       b.addSpinnerAt(pre.x, pre.y, pre.z, 6.2, 1.4, 0.2);
       b.addEnemyAt(enemyA, pre.x, pre.y, pre.z, b.yaw, { patrolSpan: 6.0, speed: 1.5 });
-      const summit = b.addVerticalClimbTower(16.0);
+      const summit = b.addVerticalClimbTower(24.5);
       b.addEnemyAt(enemyB, summit.x, summit.y, summit.z, b.yaw, { patrolAxis: "lateral", patrolSpan: 5.5, speed: 1.4 });
       if (opts.orb) b.addVocabOrbAt(opts.orb, summit, { lateral: -5.5, forward: 2.0 });
       return;
@@ -1718,6 +1870,18 @@ export function getPlatformTransformAt(p: CoursePlatform, timeSec: number): Plat
     };
   }
 
+  if (p.moveAxis === "forward") {
+    const { fx, fz } = forwardVec(p.yaw || 0);
+    return {
+      x: p.x + fx * offset,
+      y: p.y,
+      z: p.z + fz * offset,
+      vx: fx * vel,
+      vy: 0,
+      vz: fz * vel,
+    };
+  }
+
   return {
     x: p.moveAxis === "x" ? p.x + offset : p.x,
     y: p.moveAxis === "y" ? p.y + offset : p.y,
@@ -1732,6 +1896,7 @@ export interface SurfaceSample {
   platform: CoursePlatform;
   surfaceY: number;
   carryVx: number;
+  carryVy: number;
   carryVz: number;
   friction: number;
   tiltAngle: number;
@@ -1819,6 +1984,7 @@ export function sampleCourseSurfaceAt(
           platform: p,
           surfaceY: surfY,
           carryVx,
+          carryVy: tr.vy,
           carryVz,
           friction,
           tiltAngle,
@@ -1827,6 +1993,70 @@ export function sampleCourseSurfaceAt(
     }
   }
   return best;
+}
+
+export interface WallCollisionResult {
+  wall: CourseWall;
+  resolvedX: number;
+  resolvedZ: number;
+  nx: number;
+  nz: number;
+  canWallJump: boolean;
+}
+
+/**
+ * Resolves solid AABB/oriented-box collisions against CourseWalls (including 2D chimney walls),
+ * returning push-out position and surface outward normal so engine can apply wall-slide & wall-jump.
+ */
+export function evaluateWallCollisions(
+  course: RunnerCourse,
+  px: number,
+  py: number,
+  pz: number,
+  playerRadius: number,
+  playerHeight: number,
+): WallCollisionResult | null {
+  for (const wall of course.walls || []) {
+    if (py + playerHeight <= wall.y + 0.08 || py >= wall.y + wall.height - 0.08) {
+      continue;
+    }
+    const yaw = wall.yaw || 0;
+    const { lx, lz } = worldToLocalXZ(px, pz, wall.x, wall.z, yaw);
+    const hw = wall.width * 0.5 + playerRadius;
+    const hl = wall.length * 0.5 + playerRadius;
+    if (Math.abs(lx) < hw && Math.abs(lz) < hl) {
+      const penX = hw - Math.abs(lx);
+      const penZ = hl - Math.abs(lz);
+      const { fx, fz, rx, rz } = forwardVec(yaw);
+      if (penZ <= penX) {
+        const signZ = lz >= 0 ? 1 : -1;
+        const clampedLz = signZ * hl;
+        const nx = -fx * signZ;
+        const nz = -fz * signZ;
+        return {
+          wall,
+          resolvedX: wall.x + rx * lx - fx * clampedLz,
+          resolvedZ: wall.z + rz * lx - fz * clampedLz,
+          nx,
+          nz,
+          canWallJump: Boolean(wall.wallJump),
+        };
+      }
+      const signX = lx >= 0 ? 1 : -1;
+      const clampedLx = signX * hw;
+      const nx = rx * signX;
+      const nz = rz * signX;
+      return {
+        wall,
+        resolvedX: wall.x + rx * clampedLx - fx * lz,
+        resolvedZ: wall.z + rz * clampedLx - fz * lz,
+        nx,
+        nz,
+        canWallJump: Boolean(wall.wallJump),
+      };
+    }
+  }
+  return null;
 }
 
 export function getActiveClimbZone(
@@ -1840,12 +2070,12 @@ export function getActiveClimbZone(
     const halfL = zone.length * 0.5;
     if (
       Math.abs(lx) <= zone.corridorWidth * 0.95 &&
-      lz <= halfL + 1.4 &&
-      lz >= -halfL - 0.8 &&
+      lz <= halfL + 2.0 &&
+      lz >= -halfL - 1.0 &&
       py >= zone.yBase - 3.5 &&
-      py <= zone.yTop + 3.2
+      py <= zone.yTop + 4.8
     ) {
-      if (py >= zone.yTop - 0.35 && lz <= -halfL + 4.8) {
+      if (py >= zone.yTop - 0.35 && lz <= -halfL + 3.2) {
         return null;
       }
       return zone;

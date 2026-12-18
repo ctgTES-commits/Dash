@@ -331,6 +331,109 @@ function resolveVisitorDayKey(request: Request): string {
   return formatDayKeyInTz(Date.now(), tz);
 }
 
+export function isRequestHttps(request: Request): boolean {
+  const proto = (request.headers.get("x-forwarded-proto") || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  return new URL(request.url).protocol === "https:" || proto === "https";
+}
+
+export function extractBearerToken(request: Request): string {
+  const auth = request.headers.get("Authorization") || "";
+  const match = /^Bearer\s+([A-Za-z0-9._~+/=-]{8,256})$/i.exec(auth.trim());
+  return match ? match[1] : "";
+}
+
+export interface ClassroomCookieSession {
+  code: string;
+  hostToken?: string;
+  studentId?: string;
+  studentToken?: string;
+  issuedAt: number;
+}
+
+const CLASSROOM_COOKIE_PARTITIONED = "geminisland_cl_sess_p";
+const CLASSROOM_COOKIE_LEGACY = "geminisland_cl_sess";
+const CLASSROOM_SESSION_TTL_SEC = 60 * 60 * 24;
+
+export function signClassroomSessionCookie(
+  payload: Omit<ClassroomCookieSession, "issuedAt"> & { issuedAt?: number },
+  env: AppEnv,
+  isHttps: boolean,
+): string {
+  const secret = getRuntimeHmacSecret(env);
+  const clean: ClassroomCookieSession = {
+    code: String(payload.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8),
+    ...(payload.hostToken ? { hostToken: String(payload.hostToken).slice(0, 96) } : {}),
+    ...(payload.studentId ? { studentId: String(payload.studentId).slice(0, 64) } : {}),
+    ...(payload.studentToken ? { studentToken: String(payload.studentToken).slice(0, 96) } : {}),
+    issuedAt: typeof payload.issuedAt === "number" ? Math.trunc(payload.issuedAt) : Date.now(),
+  };
+  const encoded = Buffer.from(JSON.stringify(clean), "utf8").toString("base64url");
+  const sig = hmacSha256Hex(secret, `cl:${encoded}`).slice(0, 32);
+  const val = `${encoded}.${sig}`;
+  return isHttps
+    ? `${CLASSROOM_COOKIE_PARTITIONED}=${val}; Path=/; Max-Age=${CLASSROOM_SESSION_TTL_SEC}; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `${CLASSROOM_COOKIE_LEGACY}=${val}; Path=/; Max-Age=${CLASSROOM_SESSION_TTL_SEC}; HttpOnly; SameSite=Lax`;
+}
+
+export function buildClearClassroomSessionHeaders(isHttps: boolean): string[] {
+  const out = [
+    `${CLASSROOM_COOKIE_LEGACY}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`,
+  ];
+  if (isHttps) {
+    out.push(
+      `${CLASSROOM_COOKIE_PARTITIONED}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`,
+    );
+  }
+  return out;
+}
+
+export function verifyClassroomSessionCookie(
+  request: Request,
+  env: AppEnv,
+): ClassroomCookieSession | null {
+  const secret = getRuntimeHmacSecret(env);
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const candidates = [
+    cookies[CLASSROOM_COOKIE_PARTITIONED],
+    cookies[CLASSROOM_COOKIE_LEGACY],
+  ].filter((v): v is string => typeof v === "string" && v.includes("."));
+
+  const now = Date.now();
+  for (const token of candidates) {
+    const dotIdx = token.indexOf(".");
+    const encoded = token.slice(0, dotIdx);
+    const sig = token.slice(dotIdx + 1);
+    if (!encoded || !SIG_RE.test(sig)) continue;
+    const expected = hmacSha256Hex(secret, `cl:${encoded}`).slice(0, 32);
+    if (!safeEqualStrings(sig, expected)) continue;
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Record<
+        string,
+        unknown
+      >;
+      if (!parsed || typeof parsed !== "object") continue;
+      const code = typeof parsed.code === "string" ? parsed.code.toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
+      const issuedAt = Number(parsed.issuedAt) || 0;
+      if (!code || code.length < 4 || now - issuedAt > CLASSROOM_SESSION_TTL_SEC * 1000) {
+        continue;
+      }
+      return {
+        code,
+        hostToken: typeof parsed.hostToken === "string" ? parsed.hostToken : undefined,
+        studentId: typeof parsed.studentId === "string" ? parsed.studentId : undefined,
+        studentToken: typeof parsed.studentToken === "string" ? parsed.studentToken : undefined,
+        issuedAt,
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 export async function resolveVisitorIdentity(
   request: Request,
   env: AppEnv,
@@ -342,9 +445,7 @@ export async function resolveVisitorIdentity(
   visitorToken: string;
   setCookieHeader?: string;
 }> {
-  const isHttps =
-    new URL(request.url).protocol === "https:" ||
-    request.headers.get("x-forwarded-proto") === "https";
+  const isHttps = isRequestHttps(request);
   const secret = getRuntimeHmacSecret(env);
 
   const dayKey = resolveVisitorDayKey(request);

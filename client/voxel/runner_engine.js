@@ -18,6 +18,7 @@ import {
   evaluateCourseGates,
   evaluateEnemyCollisions,
   evaluateObstacleCollisions,
+  evaluateWallCollisions,
   evaluateWordSwitchStep,
   getActiveClimbZone,
   getEnemyStateAt,
@@ -431,6 +432,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
   let conveyorPlatformMeshes = [];
   let bridgeSegmentNodes = [];
   let collapsedPlatformIds = new Set();
+  let activatedCheckpointIds = new Set();
   let spinnerObjects = [];
   let pendulumObjects = [];
   let pistonObjects = [];
@@ -487,6 +489,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     yaw: 0,
     grounded: true,
     groundY: 0,
+    standingPlatformId: null,
     jumpsRemaining: 2,
     flipTimer: 0,
     stamina: STAMINA_MAX,
@@ -495,6 +498,9 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     isSprinting: false,
     coyoteTimer: 0,
     jumpBufferTimer: 0,
+    launchLockTimer: 0,
+    wallSlideTimer: 0,
+    wallTouchNormal: null,
     boostTimer: 0,
     knockTimer: 0,
     knockdownTimer: 0,
@@ -1586,18 +1592,69 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     return grp;
   }
 
+  function buildWallNode(w, theme) {
+    const grp = new THREE.Group();
+    grp.position.set(w.x, w.y, w.z);
+    grp.rotation.y = w.yaw || 0;
+
+    const wallMat = createOwnedMaterial({
+      color: w.colorOverride || "#334155",
+      roughness: 0.7,
+      metalness: 0.14,
+    });
+    const core = new THREE.Mesh(
+      new THREE.BoxGeometry(w.width, w.height, w.length),
+      wallMat,
+    );
+    core.position.set(0, w.height * 0.5, 0);
+    core.castShadow = !isSoftwareGl;
+    core.receiveShadow = !isSoftwareGl;
+    grp.add(core);
+
+    const capMat = createOwnedMaterial({
+      color: theme.trackTrim,
+      roughness: 0.5,
+      metalness: 0.18,
+    });
+    const cap = new THREE.Mesh(
+      new THREE.BoxGeometry(w.width + 0.25, 0.34, w.length + 0.22),
+      capMat,
+    );
+    cap.position.set(0, w.height - 0.15, 0);
+    grp.add(cap);
+
+    if (w.wallJump) {
+      const gripMat = createOwnedMaterial({
+        color: new THREE.Color("#67e8f9"),
+        emissive: new THREE.Color("#06b6d4"),
+        emissiveIntensity: 0.72,
+        roughness: 0.28,
+      });
+      const stripGeo = new THREE.BoxGeometry(w.width * 0.88, 0.24, 0.14);
+      for (let ry = 0.75; ry <= w.height - 0.55; ry += 1.2) {
+        for (const faceZ of [-1, 1]) {
+          const strip = new THREE.Mesh(stripGeo, gripMat);
+          strip.position.set(0, ry, faceZ * (w.length * 0.5 + 0.04));
+          grp.add(strip);
+        }
+      }
+    }
+    return grp;
+  }
+
   function buildClimbBackdropNode(zone, theme) {
     const grp = new THREE.Group();
     grp.position.set(zone.x, 0, zone.z);
     grp.rotation.y = zone.yaw || 0;
 
-    const wallW = zone.length + 10;
-    const wallH = (zone.yTop - zone.yBase) + 11.5;
-    const wallY = zone.yBase - 3.5 + wallH * 0.5;
-    const backX = -zone.corridorWidth * 0.5 - 1.5;
+    const wallW = zone.length + 14;
+    const wallH = (zone.yTop - zone.yBase) + 12.5;
+    const wallY = zone.yBase - 3.8 + wallH * 0.5;
+    const backX = -zone.corridorWidth * 0.5 - 1.75;
 
-    const wallMat = createOwnedMaterial({ color: "#273449", roughness: 0.78, metalness: 0.08 });
-    const trimMat = createOwnedMaterial({ color: theme.trackTrim, roughness: 0.6, metalness: 0.12 });
+    const wallMat = createOwnedMaterial({ color: "#1e293b", roughness: 0.82, metalness: 0.08 });
+    const trimMat = createOwnedMaterial({ color: theme.trackTrim, roughness: 0.58, metalness: 0.14 });
+    const archMat = createOwnedMaterial({ color: "#334155", roughness: 0.7, metalness: 0.1 });
     const arrowMat = createOwnedMaterial({
       color: new THREE.Color("#5ce6db"),
       emissive: new THREE.Color("#22d3ee"),
@@ -1605,31 +1662,41 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       roughness: 0.3,
     });
 
-    const backdrop = new THREE.Mesh(new THREE.BoxGeometry(1.1, wallH, wallW), wallMat);
+    const backdrop = new THREE.Mesh(new THREE.BoxGeometry(1.15, wallH, wallW), wallMat);
     backdrop.position.set(backX, wallY, 0);
     backdrop.receiveShadow = !isSoftwareGl;
     grp.add(backdrop);
 
-    // Architectural stone pillars & glowing climb chevrons so 2D vertical ascent feels heroic
-    for (let zOff = -wallW * 0.44; zOff <= wallW * 0.44; zOff += 7.5) {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.45, wallH + 0.6, 1.35), trimMat);
-      pillar.position.set(backX + 0.25, wallY, zOff);
+    // Architectural stone buttresses, alcoves & glowing climb chevrons along the multi-tier 2D tower
+    for (let zOff = -wallW * 0.45; zOff <= wallW * 0.45; zOff += 8.2) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.55, wallH + 0.6, 1.45), trimMat);
+      pillar.position.set(backX + 0.28, wallY, zOff);
       grp.add(pillar);
 
-      for (let yOff = zone.yBase + 2.5; yOff <= zone.yTop + 2.0; yOff += 5.0) {
+      const alcove = new THREE.Mesh(new THREE.BoxGeometry(0.45, wallH * 0.55, 4.4), archMat);
+      alcove.position.set(backX + 0.48, wallY - 1.2, zOff + 4.1);
+      grp.add(alcove);
+
+      for (let yOff = zone.yBase + 2.5; yOff <= zone.yTop + 2.0; yOff += 5.2) {
         const lBar = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.15, 0.32), arrowMat);
-        lBar.position.set(backX + 0.68, yOff, zOff - 0.34);
+        lBar.position.set(backX + 0.72, yOff, zOff - 0.34);
         lBar.rotation.x = 0.55;
         const rBar = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.15, 0.32), arrowMat);
-        rBar.position.set(backX + 0.68, yOff, zOff + 0.34);
+        rBar.position.set(backX + 0.72, yOff, zOff + 0.34);
         rBar.rotation.x = -0.55;
         grp.add(lBar, rBar);
       }
     }
 
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.9, wallW + 0.6), trimMat);
-    cap.position.set(backX + 0.15, zone.yTop + 7.8, 0);
+    // Citadel battlements along top edge
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.85, 1.0, wallW + 0.8), trimMat);
+    cap.position.set(backX + 0.2, zone.yTop + 8.1, 0);
     grp.add(cap);
+    for (let zOff = -wallW * 0.46; zOff <= wallW * 0.46; zOff += 5.0) {
+      const merlon = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.4, 2.2), trimMat);
+      merlon.position.set(backX + 0.2, zone.yTop + 9.2, zOff);
+      grp.add(merlon);
+    }
 
     return grp;
   }
@@ -1648,11 +1715,15 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     camOrbitYawOffset = 0;
     player.grounded = true;
     player.groundY = pos.y;
+    player.standingPlatformId = null;
     player.jumpsRemaining = 2;
     player.flipTimer = 0;
     player.isSprinting = false;
     player.coyoteTimer = COYOTE_TIME;
     player.jumpBufferTimer = 0;
+    player.launchLockTimer = 0;
+    player.wallSlideTimer = 0;
+    player.wallTouchNormal = null;
     player.boostTimer = 0;
     player.knockTimer = 0;
     player.knockdownTimer = 0;
@@ -1674,6 +1745,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     conveyorPlatformMeshes = [];
     bridgeSegmentNodes = [];
     collapsedPlatformIds = new Set();
+    activatedCheckpointIds = new Set();
     spinnerObjects = [];
     pendulumObjects = [];
     pistonObjects = [];
@@ -1718,6 +1790,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
           respawnAt: 0,
         });
       }
+    }
+
+    // Build wall-jump walls & tower dividers
+    for (const wall of currentCourse.walls || []) {
+      courseGroup.add(buildWallNode(wall, theme));
     }
 
     // Build obstacles
@@ -1828,6 +1905,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     reportedApproachKey = "";
     collectedStarIds = new Set();
     collapsedPlatformIds = new Set();
+    activatedCheckpointIds = new Set();
     defeatedEnemyIds = new Set();
     masteryPendingCount = 0;
     activeGateIndex = null;
@@ -2077,7 +2155,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
 
   function releaseJumpInput() {
     jumpHeld = false;
-    if (gameState === "playing" && player.vy > 3.2) {
+    if (gameState === "playing" && player.launchLockTimer <= 0 && player.vy > 3.2) {
       player.vy *= 0.52;
     }
   }
@@ -2461,6 +2539,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       player.staminaOverchargeTimer = Math.max(0, player.staminaOverchargeTimer - dt);
     }
     if (player.flipTimer > 0) player.flipTimer = Math.max(0, player.flipTimer - dt);
+    if (player.launchLockTimer > 0) player.launchLockTimer = Math.max(0, player.launchLockTimer - dt);
+    if (player.wallSlideTimer > 0) {
+      player.wallSlideTimer = Math.max(0, player.wallSlideTimer - dt);
+      if (player.wallSlideTimer <= 0) player.wallTouchNormal = null;
+    }
     if (player.knockTimer > 0) player.knockTimer = Math.max(0, player.knockTimer - dt);
     if (player.knockdownTimer > 0) player.knockdownTimer = Math.max(0, player.knockdownTimer - dt);
     if (player.hitCooldown > 0) player.hitCooldown = Math.max(0, player.hitCooldown - dt);
@@ -2593,6 +2676,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       if (player.coyoteTimer > 0) {
         player.vy = JUMP_VELOCITY;
         player.grounded = false;
+        player.standingPlatformId = null;
         player.coyoteTimer = 0;
         player.jumpsRemaining = 1;
         player.jumpBufferTimer = 0;
@@ -2600,9 +2684,27 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         player.squashXZ = 0.84;
         spawnParticleBurst(player.x, player.y + 0.05, player.z, 6, "#ffffff", 3.2, 0.36, 0.75);
         soundFX.playJump();
+      } else if (player.wallSlideTimer > 0 && player.wallTouchNormal) {
+        const wn = player.wallTouchNormal;
+        player.vy = 14.8;
+        player.vx = wn.nx * 11.4;
+        player.vz = wn.nz * 11.4;
+        player.grounded = false;
+        player.standingPlatformId = null;
+        player.jumpsRemaining = 1;
+        player.jumpBufferTimer = 0;
+        player.launchLockTimer = 0.22;
+        player.wallSlideTimer = 0;
+        player.wallTouchNormal = null;
+        player.flipTimer = 0.34;
+        player.squashY = 1.3;
+        player.squashXZ = 0.8;
+        spawnParticleBurst(player.x, player.y + 0.65, player.z, 14, "#5ce6db", 5.8, 0.42, 0.95);
+        soundFX.playDoubleJump();
       } else if (player.jumpsRemaining > 0) {
         player.vy = DOUBLE_JUMP_VELOCITY;
         player.grounded = false;
+        player.standingPlatformId = null;
         player.jumpsRemaining = 0;
         player.jumpBufferTimer = 0;
         player.flipTimer = 0.42;
@@ -2617,12 +2719,14 @@ export function createRunnerEngine(canvas, callbacks = {}) {
     player.vy += GRAVITY * dt;
     if (player.vy < -28) player.vy = -28;
 
+    const prevPlayerY = player.y;
     const carryVx = player.grounded && surfNow ? surfNow.carryVx : 0;
     const carryVz = player.grounded && surfNow ? surfNow.carryVz : 0;
+    const carryVy = player.grounded && surfNow ? (surfNow.carryVy || 0) : 0;
 
     player.x += (player.vx + carryVx) * dt;
     player.z += (player.vz + carryVz) * dt;
-    player.y += player.vy * dt;
+    player.y += (player.vy + carryVy) * dt;
 
     // Keep runner softly aligned to center climbing plane during 2D side-view ascent
     if (activeClimbZone && !isKnockedDown) {
@@ -2632,6 +2736,36 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       const aligned = localToWorldXZ(dampedLx, cLoc.lz, activeClimbZone.x, activeClimbZone.z, activeClimbZone.yaw);
       player.x = aligned.wx;
       player.z = aligned.wz;
+    }
+
+    // Solid Wall Collision + Dead-Cells / Celeste Wall-Slide
+    for (let pass = 0; pass < 2; pass++) {
+      const wHit = evaluateWallCollisions(
+        currentCourse,
+        player.x,
+        player.y,
+        player.z,
+        PLAYER_RADIUS,
+        PLAYER_HEIGHT,
+      );
+      if (!wHit) break;
+      player.x = wHit.resolvedX;
+      player.z = wHit.resolvedZ;
+      const vIn = player.vx * wHit.nx + player.vz * wHit.nz;
+      if (vIn < 0) {
+        player.vx -= wHit.nx * vIn;
+        player.vz -= wHit.nz * vIn;
+      }
+      if (!player.grounded && wHit.canWallJump && !isKnockedDown && player.vy < 4.5) {
+        player.wallTouchNormal = { nx: wHit.nx, nz: wHit.nz };
+        player.wallSlideTimer = 0.16;
+        if (player.vy < -4.6) {
+          player.vy = -4.6;
+        }
+        if (Math.random() < 0.35) {
+          spawnParticleBurst(player.x - wHit.nx * 0.25, player.y + 0.7, player.z - wHit.nz * 0.25, 1, "#5ce6db", 2.0, 0.24, 0.7);
+        }
+      }
     }
 
     // In-World Choice Wall Collisions (SAMR Modification M: break right door or bounce back!)
@@ -2756,7 +2890,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       }
     }
 
-    // Land & surface tracking
+    // Land & surface tracking (clean top-down landing so stacked 2D ledges allow jumping up from underneath, plus Y-elevator tracking!)
     const surfAfter = sampleCourseSurfaceAt(
       currentCourse,
       player.x,
@@ -2768,15 +2902,28 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       bridgeStepsByTask,
     );
     const wasGrounded = player.grounded;
-    const surfRisingCatch =
+    const isElevatorPlat = Boolean(
       surfAfter &&
-      surfAfter.surfaceY > player.y &&
-      surfAfter.surfaceY - player.y <= 1.45 &&
-      player.vy <= 3.5;
-    if (
+      surfAfter.platform.kind === "moving" &&
+      surfAfter.platform.moveAxis === "y",
+    );
+    const isElevatorCatch = Boolean(
+      isElevatorPlat &&
       surfAfter &&
-      ((player.vy <= 0 && player.y <= surfAfter.surfaceY + 0.35) || surfRisingCatch)
-    ) {
+      (player.standingPlatformId === surfAfter.platform.id ||
+        (player.vy <= 1.5 && prevPlayerY >= surfAfter.surfaceY - 0.55)),
+    );
+    const topDownTolerance =
+      surfAfter && (surfAfter.platform.kind === "ramp" || surfAfter.platform.kind === "seesaw")
+        ? 0.65
+        : 0.42;
+    const crossedTopDown = Boolean(
+      surfAfter &&
+      player.vy <= 0 &&
+      prevPlayerY >= surfAfter.surfaceY - topDownTolerance &&
+      player.y <= surfAfter.surfaceY + 0.36,
+    );
+    if (surfAfter && (crossedTopDown || isElevatorCatch)) {
       if (!wasGrounded && player.vy < -5.5) {
         player.squashY = 0.78;
         player.squashXZ = 1.18;
@@ -2786,8 +2933,28 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       player.y = surfAfter.surfaceY;
       player.vy = 0;
       player.grounded = true;
+      player.standingPlatformId = surfAfter.platform.id;
       player.jumpsRemaining = 2;
+      player.wallSlideTimer = 0;
+      player.wallTouchNormal = null;
       player.groundY = surfAfter.surfaceY;
+
+      // Activate standalone checkpoint pads (e.g. Mid-Climb Checkpoint inside 2D vertical tower!)
+      if (
+        surfAfter.platform.midClimbCheckpoint &&
+        !activatedCheckpointIds.has(surfAfter.platform.id)
+      ) {
+        activatedCheckpointIds.add(surfAfter.platform.id);
+        checkpointPos = {
+          x: surfAfter.platform.x,
+          y: surfAfter.surfaceY + 0.14,
+          z: surfAfter.platform.z,
+          yaw: surfAfter.platform.yaw || player.yaw,
+        };
+        spawnParticleBurst(surfAfter.platform.x, surfAfter.surfaceY + 1.1, surfAfter.platform.z, 22, "#22d3ee", 7.2, 0.62, 1.15);
+        soundFX.playGateUnlock();
+        callbacks.onMidCheckpoint?.(surfAfter.platform);
+      }
 
       // Trigger crumbling / hex tile countdown if stepped onto solid crumbling or hex platform
       if (surfAfter.platform.kind === "crumbling" || surfAfter.platform.kind === "hex") {
@@ -2800,6 +2967,7 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       }
     } else {
       player.grounded = false;
+      player.standingPlatformId = null;
       player.groundY = surfAfter ? surfAfter.surfaceY : -99;
     }
 
@@ -2964,9 +3132,11 @@ export function createRunnerEngine(canvas, callbacks = {}) {
         player.vx = hit.knockVx;
         player.vz = hit.knockVz;
         player.grounded = false;
+        player.standingPlatformId = null;
         player.coyoteTimer = 0;
         player.jumpsRemaining = 1; // still keep 1 mid-air double jump after launch!
         player.jumpPadCooldown = 0.35;
+        player.launchLockTimer = 0.28;
         player.knockTimer = 0.22;
         player.squashY = 1.34;
         player.squashXZ = 0.78;
@@ -3209,17 +3379,36 @@ export function createRunnerEngine(canvas, callbacks = {}) {
 
   function snapCameraBehindPlayer() {
     const m = getChaseCamMetrics();
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const isPortrait = aspect < 0.85;
+    const climbZone = currentCourse ? getActiveClimbZone(currentCourse, player.x, player.y, player.z) : null;
+    if (climbZone) {
+      camYaw = wrapAnglePi(climbZone.yaw + Math.PI * 0.5);
+      camOrbitYawOffset = 0;
+      camOrbitPitchOffset = 0;
+    }
+    const dist = climbZone ? (isPortrait ? 25.0 : 21.5) : m.dist;
+    const height = climbZone ? 3.1 : m.baseHeight + camOrbitPitchOffset * 4.0;
     const effYaw = camYaw + camOrbitYawOffset;
     camPos.set(
-      player.x + Math.sin(effYaw) * m.dist,
-      player.y + m.baseHeight + camOrbitPitchOffset * 4.0,
-      player.z + Math.cos(effYaw) * m.dist,
+      player.x + Math.sin(effYaw) * dist,
+      player.y + height,
+      player.z + Math.cos(effYaw) * dist,
     );
-    camLook.set(
-      player.x - Math.sin(effYaw) * 4.6,
-      player.y + 1.45,
-      player.z - Math.cos(effYaw) * 4.6,
-    );
+    if (climbZone) {
+      const zFwd = forwardVec(climbZone.yaw);
+      camLook.set(
+        player.x + zFwd.fx * 2.4,
+        player.y + 1.85,
+        player.z + zFwd.fz * 2.4,
+      );
+    } else {
+      camLook.set(
+        player.x - Math.sin(effYaw) * 4.6,
+        player.y + 1.45,
+        player.z - Math.cos(effYaw) * 4.6,
+      );
+    }
     camera.position.copy(camPos);
     camera.lookAt(camLook);
   }
@@ -3481,6 +3670,8 @@ export function createRunnerEngine(canvas, callbacks = {}) {
       player.vz = blastDz * 13.5;
       player.vy = 18.2;
       player.grounded = false;
+      player.standingPlatformId = null;
+      player.launchLockTimer = Math.max(0.45, durationSec);
       player.knockdownTimer = durationSec;
       player.knockTimer = durationSec;
       tntBlastFlight = { active: true, timer: durationSec, crateId };

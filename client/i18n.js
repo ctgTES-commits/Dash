@@ -176,8 +176,9 @@ const STRINGS = {
     signChoiceWallSub: "LAUF DURCH DIE RICHTIGE WAND!",
     signSentenceBridgeSub: "LAUF DIE WÖRTER IN REIHENFOLGE AB!",
     tntBoomFlightToast: "BOOM! Explosions-Flug — gleich geht's zum Checkpoint!",
-    toastClimbEnter: "2D-Kletterwand! Mit A / D + Leertaste & Trampolinen nach oben!",
+    toastClimbEnter: "2D-Kletterturm! A / D + Leertaste & Wandsprünge an blauen Wänden!",
     toastClimbExit: "Gipfel erreicht! Zurück in die 3D-Welt!",
+    toastMidCheckpoint: "Kletter-Checkpoint erreicht!",
     // 3D Signs
     signGateSub: "GRAMMATIK-TOR",
     signGateMain: "FRAGE {idx} / {total}",
@@ -305,6 +306,7 @@ const STRINGS = {
     clJoinedCustomizeToast: "{title} beigetreten als {name}! Figur gestalten & loslaufen!",
     clLevelUnlockedToast: "Level {lvl} freigeschaltet!",
     clTeacherName: "Lehrkraft",
+    clSubmitAuthError: "Klassensitzung abgelaufen – bitte erneut über den Klassencode beitreten.",
   },
   en: {
     pageTitle: "GeminIsland Dash",
@@ -427,8 +429,9 @@ const STRINGS = {
     signChoiceWallSub: "SMASH THROUGH THE RIGHT ANSWER!",
     signSentenceBridgeSub: "STEP ON THE WORD PLATES IN ORDER!",
     tntBoomFlightToast: "BOOM! Blast launch — returning to checkpoint!",
-    toastClimbEnter: "2D Climb Wall! Use A / D + Space & trampolines to ascend!",
+    toastClimbEnter: "2D Climb Tower! Use A / D + Space & Wall-Jump cyan walls!",
     toastClimbExit: "Summit reached! Back to 3D runner view!",
+    toastMidCheckpoint: "Climb Checkpoint reached!",
     // 3D Signs
     signGateSub: "GRAMMAR GATE",
     signGateMain: "GATE {idx} / {total}",
@@ -556,6 +559,7 @@ const STRINGS = {
     clJoinedCustomizeToast: "Joined {title} as {name}! Customize your runner to start!",
     clLevelUnlockedToast: "Level {lvl} unlocked!",
     clTeacherName: "Teacher",
+    clSubmitAuthError: "Classroom session expired — please rejoin with your class code.",
   },
 };
 

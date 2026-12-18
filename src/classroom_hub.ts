@@ -18,6 +18,7 @@ const PERSIST_PATH = path.resolve("/tmp/geminisland_classrooms_v1.json");
 
 export interface ClassroomStudent {
   id: string;
+  studentToken: string;
   name: string;
   color: string;
   unlockedLevel: number;
@@ -76,6 +77,16 @@ function sanitizeAvatarColor(raw: unknown): string {
     return raw.trim().toLowerCase();
   }
   return "#3b82f6";
+}
+
+function safeCompareTokens(a: unknown, b: unknown): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const cleanA = a.trim();
+  const cleanB = b.trim();
+  if (!cleanA || !cleanB) return false;
+  const da = nodeCrypto.createHmac("sha256", "cl-tok").update(cleanA).digest();
+  const db = nodeCrypto.createHmac("sha256", "cl-tok").update(cleanB).digest();
+  return nodeCrypto.timingSafeEqual(da, db);
 }
 
 function toPublicStudent(s: ClassroomStudent): PublicClassroomStudent {
@@ -160,9 +171,46 @@ export class ClassroomHub {
       if (!Array.isArray(parsed?.rooms)) return;
       const now = Date.now();
       for (const r of parsed.rooms) {
-        if (!r || typeof r.code !== "string") continue;
+        if (!r || typeof r.code !== "string" || typeof r.hostToken !== "string") continue;
         if (now - (Number(r.lastActivityAt) || 0) > ROOM_IDLE_TTL_MS) continue;
-        this.rooms.set(r.code, r as ClassroomRoom);
+        const students: Record<string, ClassroomStudent> = {};
+        if (r.students && typeof r.students === "object") {
+          for (const [sid, sRaw] of Object.entries(r.students as Record<string, Record<string, unknown>>)) {
+            if (!sRaw || typeof sRaw !== "object" || typeof sRaw.id !== "string" || typeof sRaw.name !== "string") {
+              continue;
+            }
+            const tok =
+              typeof sRaw.studentToken === "string" && sRaw.studentToken.length >= 16
+                ? sRaw.studentToken
+                : nodeCrypto.randomBytes(16).toString("hex");
+            students[sid] = {
+              id: sRaw.id,
+              studentToken: tok,
+              name: sRaw.name,
+              color: sanitizeAvatarColor(sRaw.color),
+              unlockedLevel: Math.max(1, Math.trunc(Number(sRaw.unlockedLevel) || 1)),
+              completedStationIds: Array.isArray(sRaw.completedStationIds)
+                ? sRaw.completedStationIds.filter((x): x is string => typeof x === "string")
+                : [],
+              stationStars:
+                sRaw.stationStars && typeof sRaw.stationStars === "object"
+                  ? { ...(sRaw.stationStars as Record<string, number>) }
+                  : {},
+              totalScore: Math.max(0, Math.trunc(Number(sRaw.totalScore) || 0)),
+              joinedAt: Number(sRaw.joinedAt) || now,
+              lastActiveAt: Number(sRaw.lastActiveAt) || now,
+            };
+          }
+        }
+        this.rooms.set(r.code, {
+          code: r.code,
+          title: typeof r.title === "string" ? r.title : `Deutsch-Klasse ${r.code}`,
+          hostToken: r.hostToken,
+          createdAt: Number(r.createdAt) || now,
+          lastActivityAt: Number(r.lastActivityAt) || now,
+          settings: { slapEnabled: r.settings?.slapEnabled !== false },
+          students,
+        });
       }
     } catch {
       // Ignore corrupt tmp persistence file
@@ -223,6 +271,27 @@ export class ClassroomHub {
     return room.settings?.slapEnabled !== false;
   }
 
+  public verifyHostToken(rawCode: unknown, rawHostToken: unknown): boolean {
+    const code = normalizeClassCode(rawCode);
+    const room = code ? this.rooms.get(code) : undefined;
+    if (!room) return false;
+    return safeCompareTokens(rawHostToken, room.hostToken);
+  }
+
+  public verifyStudentToken(
+    rawCode: unknown,
+    rawStudentId: unknown,
+    rawStudentToken: unknown,
+  ): PublicClassroomStudent | null {
+    const code = normalizeClassCode(rawCode);
+    const room = code ? this.rooms.get(code) : undefined;
+    if (!room || typeof rawStudentId !== "string") return null;
+    const student = room.students[rawStudentId];
+    if (!student) return null;
+    if (!safeCompareTokens(rawStudentToken, student.studentToken)) return null;
+    return toPublicStudent(student);
+  }
+
   public updateRoomSettings(
     rawCode: unknown,
     rawHostToken: unknown,
@@ -235,8 +304,7 @@ export class ClassroomHub {
     if (!room) {
       return { ok: false, status: 404, error: "Classroom session not found." };
     }
-    const providedToken = typeof rawHostToken === "string" ? rawHostToken.trim() : "";
-    if (!providedToken || providedToken !== room.hostToken) {
+    if (!safeCompareTokens(rawHostToken, room.hostToken)) {
       return { ok: false, status: 403, error: "Only the classroom host can change room settings." };
     }
     if (!room.settings) {
@@ -272,9 +340,10 @@ export class ClassroomHub {
       name?: unknown;
       color?: unknown;
       studentId?: unknown;
+      studentToken?: unknown;
     },
   ):
-    | { ok: true; student: PublicClassroomStudent; room: PublicClassroomSummary }
+    | { ok: true; student: PublicClassroomStudent; studentToken: string; room: PublicClassroomSummary }
     | { ok: false; status: number; error: string } {
     const code = normalizeClassCode(rawCode);
     if (!code || code.length < 4) {
@@ -303,6 +372,13 @@ export class ClassroomHub {
 
     let student = requestedStudentId ? room.students[requestedStudentId] : undefined;
     if (student) {
+      if (!safeCompareTokens(params.studentToken, student.studentToken)) {
+        return {
+          ok: false,
+          status: 403,
+          error: "Could not verify player session. Please join with a fresh entry.",
+        };
+      }
       student.name = cleanName;
       if (params.color) student.color = color;
       student.lastActiveAt = now;
@@ -312,8 +388,10 @@ export class ClassroomHub {
         return { ok: false, status: 429, error: "This classroom session is full." };
       }
       const studentId = `st-${nodeCrypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+      const studentToken = nodeCrypto.randomBytes(16).toString("hex");
       student = {
         id: studentId,
+        studentToken,
         name: cleanName,
         color,
         unlockedLevel: 1,
@@ -338,6 +416,58 @@ export class ClassroomHub {
       room: summary,
     });
 
+    return { ok: true, student: pubStudent, studentToken: student.studentToken, room: summary };
+  }
+
+  public updateStudentProfile(
+    rawCode: unknown,
+    params: {
+      studentId: unknown;
+      studentToken: unknown;
+      name?: unknown;
+      color?: unknown;
+    },
+  ):
+    | { ok: true; student: PublicClassroomStudent; room: PublicClassroomSummary }
+    | { ok: false; status: number; error: string } {
+    const code = normalizeClassCode(rawCode);
+    const room = code ? this.rooms.get(code) : undefined;
+    if (!room) {
+      return { ok: false, status: 404, error: "Classroom session not found." };
+    }
+    const studentId = typeof params.studentId === "string" ? params.studentId : "";
+    const student = room.students[studentId];
+    if (!student) {
+      return { ok: false, status: 404, error: "Student record not found in this classroom." };
+    }
+    if (!safeCompareTokens(params.studentToken, student.studentToken)) {
+      return { ok: false, status: 403, error: "Invalid student session token." };
+    }
+    if (params.name !== undefined) {
+      const cleanName = sanitizePlainText(params.name, 16, true);
+      if (cleanName) {
+        const policy = checkIslandContentPolicy(cleanName);
+        if (!policy.allowed) {
+          return { ok: false, status: 400, error: "Please choose a classroom-friendly name." };
+        }
+        student.name = cleanName;
+      }
+    }
+    if (params.color !== undefined) {
+      student.color = sanitizeAvatarColor(params.color);
+    }
+    student.lastActiveAt = Date.now();
+    room.lastActivityAt = student.lastActiveAt;
+    this.saveToDisk();
+
+    const summary = toPublicRoom(room);
+    const pubStudent = toPublicStudent(student);
+    this.onRoomEvent?.(room.code, {
+      type: "classroom_progress",
+      code: room.code,
+      student: pubStudent,
+      room: summary,
+    });
     return { ok: true, student: pubStudent, room: summary };
   }
 
@@ -345,6 +475,7 @@ export class ClassroomHub {
     rawCode: unknown,
     params: {
       studentId: unknown;
+      studentToken: unknown;
       stationId: unknown;
       answers: Record<string, unknown>;
     },
@@ -367,6 +498,9 @@ export class ClassroomHub {
     const student = room.students[studentId];
     if (!student) {
       return { ok: false, status: 404, error: "Student record not found in this classroom." };
+    }
+    if (!safeCompareTokens(params.studentToken, student.studentToken)) {
+      return { ok: false, status: 403, error: "Invalid or expired student session token." };
     }
 
     const stationId = typeof params.stationId === "string" ? params.stationId : "";

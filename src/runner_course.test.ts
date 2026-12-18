@@ -6,6 +6,7 @@ import {
   evaluateCourseGates,
   evaluateEnemyCollisions,
   evaluateObstacleCollisions,
+  evaluateWallCollisions,
   evaluateWordSwitchStep,
   getActiveClimbZone,
   getEnemyStateAt,
@@ -17,6 +18,10 @@ import {
 } from "./runner_course";
 import { ClassroomHub } from "./classroom_hub";
 import { MultiplayerHub } from "./multiplayer_hub";
+import {
+  signClassroomSessionCookie,
+  verifyClassroomSessionCookie,
+} from "./security";
 import { checkMathQuizAnswer, generateMathQuizQuestion } from "./math_quiz";
 import { encodeQrMatrix, renderQrSvg } from "./qr_svg";
 import {
@@ -592,6 +597,7 @@ test("multiplayer gate isolation: student gate answers remain strictly per-stude
   }
   const progA = hub.submitStationAttempt(code, {
     studentId: studentA.student.id,
+    studentToken: studentA.studentToken,
     stationId: st1.id,
     answers: answersA,
   });
@@ -749,6 +755,140 @@ test("MultiplayerHub keeps peers visible with unclipped wide-world (-900..900) p
   } finally {
     mpHub.dispose();
   }
+});
+
+test("complex 2D vertical climb tower includes forward shuttle, mid-climb checkpoint, Y-elevator, and wall-jump chimney", () => {
+  const c1 = buildRunnerCourse(1);
+  const cz = c1.climbZones[0];
+  assert.ok(cz, "Level 1 must expose an expanded 2D climb zone");
+  assert.ok(cz.corridorWidth >= 12.0, "2D climb decks must remain wide (>= 12m) for 20 students");
+  assert.ok(cz.yTop - cz.yBase >= 22.0, "Multi-tier 2D tower should climb >= 22m");
+
+  // Forward-gliding shuttle inside 2D tower
+  const shuttle = c1.platforms.find((p) => p.kind === "moving" && p.moveAxis === "forward");
+  assert.ok(shuttle, "2D climb tower must include a forward-gliding shuttle platform");
+  const sh0 = getPlatformTransformAt(shuttle, 0);
+  const sh1 = getPlatformTransformAt(shuttle, 0.7);
+  assert.ok(Math.hypot(sh1.x - sh0.x, sh1.z - sh0.z) > 0.2, "Forward shuttle moves along track axis");
+
+  // Vertical Y-elevator inside 2D tower with vertical carry velocity
+  const elevator = c1.platforms.find((p) => p.kind === "moving" && p.moveAxis === "y");
+  assert.ok(elevator, "2D climb tower must include a vertical Y-elevator route");
+  const elTransform = getPlatformTransformAt(elevator, 0.35);
+  const elSurf = sampleCourseSurfaceAt(c1, elTransform.x, elTransform.y + 0.1, elTransform.z, 0.4, 0.35);
+  assert.ok(elSurf && Math.abs(elSurf.carryVy) > 0.5, "Elevator surface reports vertical carry velocity");
+
+  // Standalone mid-climb checkpoint pad inside active 2D zone
+  const midCp = c1.platforms.find((p) => p.midClimbCheckpoint);
+  assert.ok(midCp, "2D climb tower must include a standalone mid-climb checkpoint pad");
+  const midZone = getActiveClimbZone(c1, midCp.x, midCp.y + 0.2, midCp.z);
+  assert.equal(midZone?.id, cz.id, "Mid-climb checkpoint stays inside 2D climb camera zone");
+
+  // Wall-jump chimney walls & lateral push-out collision math
+  const jumpWalls = c1.walls.filter((w) => w.wallJump);
+  assert.ok(jumpWalls.length >= 2, "2D climb tower must provide twin wall-jump chimney walls");
+  const targetWall = jumpWalls[0];
+  const fx = -Math.sin(targetWall.yaw || 0);
+  const fz = -Math.cos(targetWall.yaw || 0);
+  const wHit = evaluateWallCollisions(
+    c1,
+    targetWall.x + fx * (targetWall.length * 0.35),
+    targetWall.y + 1.5,
+    targetWall.z + fz * (targetWall.length * 0.35),
+    0.42,
+    1.55,
+  );
+  assert.ok(wHit, "Touching chimney wall registers solid collision");
+  assert.equal(wHit?.canWallJump, true);
+  assert.ok(Math.hypot(wHit!.nx, wHit!.nz) > 0.99, "Wall collision returns unit push-out normal");
+});
+
+test("classroom login tokens and HttpOnly signed session cookies resist impersonation and preserve host rights", () => {
+  const hub = new ClassroomHub();
+  const created = hub.createRoom("Sichere Klasse 4b", { slapEnabled: true });
+  const code = created.room.code;
+
+  const joined = hub.joinStudent(code, { name: "Mila", color: "#22c55e" });
+  assert.equal(joined.ok, true);
+  if (!joined.ok) return;
+  assert.ok(joined.studentToken.length >= 16);
+
+  // Public summary must NEVER expose studentToken or hostToken
+  const summary = hub.getRoomSummary(code);
+  assert.ok(summary);
+  assert.equal("hostToken" in (summary as unknown as Record<string, unknown>), false);
+  const pubMila = summary.students.find((s) => s.id === joined.student.id) as unknown as Record<string, unknown>;
+  assert.equal("studentToken" in pubMila, false);
+
+  // Resuming without valid studentToken is rejected (403)
+  const hijackResume = hub.joinStudent(code, {
+    name: "Mila",
+    studentId: joined.student.id,
+    studentToken: "forged-token",
+  });
+  assert.equal(hijackResume.ok, false);
+  if (!hijackResume.ok) assert.equal(hijackResume.status, 403);
+
+  // Submitting answers without valid studentToken is rejected (403)
+  const st1 = GERMAN_GRAMMAR_STATIONS[0];
+  const forgedSubmit = hub.submitStationAttempt(code, {
+    studentId: joined.student.id,
+    studentToken: "wrong-token",
+    stationId: st1.id,
+    answers: {},
+  });
+  assert.equal(forgedSubmit.ok, false);
+  if (!forgedSubmit.ok) assert.equal(forgedSubmit.status, 403);
+
+  // Updating profile requires valid studentToken & sanitizes input
+  const badProfile = hub.updateStudentProfile(code, {
+    studentId: joined.student.id,
+    studentToken: "wrong-token",
+    name: "Hacker",
+  });
+  assert.equal(badProfile.ok, false);
+  const goodProfile = hub.updateStudentProfile(code, {
+    studentId: joined.student.id,
+    studentToken: joined.studentToken,
+    name: "Mila S.",
+    color: "#38bdf8",
+  });
+  assert.equal(goodProfile.ok, true);
+  if (goodProfile.ok) {
+    assert.equal(goodProfile.student.name, "Mila S.");
+    assert.equal(goodProfile.student.color, "#38bdf8");
+  }
+
+  // Signed HttpOnly classroom session cookie round-trips host + student tokens securely and rejects tampering
+  const env = { CREATOR_HMAC_SECRET: "test-secret-for-unit-tests" };
+  const setCookie = signClassroomSessionCookie(
+    {
+      code,
+      hostToken: created.hostToken,
+      studentId: joined.student.id,
+      studentToken: joined.studentToken,
+    },
+    env,
+    true,
+  );
+  assert.ok(setCookie.includes("HttpOnly") && setCookie.includes("Partitioned"));
+  const cookiePair = setCookie.split(";")[0];
+  const req = new Request("https://example.test/api/classroom/session", {
+    headers: { Cookie: cookiePair },
+  });
+  const verified = verifyClassroomSessionCookie(req, env);
+  assert.ok(verified);
+  assert.equal(verified?.code, code);
+  assert.equal(verified?.hostToken, created.hostToken);
+  assert.equal(verified?.studentId, joined.student.id);
+  assert.equal(verified?.studentToken, joined.studentToken);
+  assert.equal(hub.verifyHostToken(code, verified?.hostToken), true);
+
+  // Tampered cookie is rejected
+  const tamperedReq = new Request("https://example.test/api/classroom/session", {
+    headers: { Cookie: `${cookiePair.slice(0, -4)}0000` },
+  });
+  assert.equal(verifyClassroomSessionCookie(tamperedReq, env), null);
 });
 
 

@@ -1470,6 +1470,9 @@ const engine = createRunnerEngine(worldCanvas, {
       showToast(t("toastClimbExit"), 2000);
     }
   },
+  onMidCheckpoint() {
+    showToast(t("toastMidCheckpoint"), 1900);
+  },
   onCollectVocabOrb(orb) {
     showVocabBanner(orb);
   },
@@ -1499,7 +1502,10 @@ const characterBuilder = createCharacterBuilderController({
     engine.setLocalAppearance(app);
     syncAvatarSwatchDot(app);
     if (classroomCtrl.isJoinedPlayer() && app?.name) {
-      classroomCtrl.setStudentNameLocally(app.name);
+      void classroomCtrl.syncStudentProfile({
+        name: app.name,
+        ...(app.topColor ? { color: app.topColor } : {}),
+      });
     }
     mpClient?.sendProfile?.(app);
     if (pendingEnterRunAfterAvatar) {
@@ -1529,6 +1535,7 @@ const classroomCtrl = createClassroomController({
   classroomDialogEl: classroomDialog,
   grammarDialogEl: null,
   buildHeaders: buildVisitorHeaders,
+  getActiveLevel: () => selectedLevel,
   onShowToast: (msg) => showToast(msg),
   onFocusStation(stationId) {
     const st = stations.find((s) => s.id === stationId);

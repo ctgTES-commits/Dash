@@ -16,12 +16,17 @@ import { resolveWorldLiveFeeds } from "./src/live_feeds";
 import { chooseMoveWithGeminiFlashLite, validateMinigameRequest } from "./src/minigame_ai";
 import { MultiplayerHub } from "./src/multiplayer_hub";
 import {
+  buildClearClassroomSessionHeaders,
   buildSecurityHeaders,
+  extractBearerToken,
+  isRequestHttps,
   readBoundedJsonBody,
   resolveVisitorIdentity,
   safeLogError,
   sanitizePlainText,
+  signClassroomSessionCookie,
   validateImageDataUrl,
+  verifyClassroomSessionCookie,
   verifyMutationSecurity,
 } from "./src/security";
 import type { TrafficIncidentReason } from "./src/types";
@@ -91,18 +96,23 @@ function jsonResponse(
   body: unknown,
   status = 200,
   extraHeaders?: Record<string, string>,
+  setCookies?: string[],
 ): Response {
-  const isHttps =
-    new URL(request.url).protocol === "https:" ||
-    request.headers.get("x-forwarded-proto") === "https";
+  const isHttps = isRequestHttps(request);
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    ...buildSecurityHeaders(isHttps),
+    ...(extraHeaders ?? {}),
+  });
+  if (setCookies && setCookies.length > 0) {
+    for (const c of setCookies) {
+      headers.append("set-cookie", c);
+    }
+  }
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      ...buildSecurityHeaders(isHttps),
-      ...(extraHeaders ?? {}),
-    },
+    headers,
   });
 }
 
@@ -546,6 +556,77 @@ export async function startServer(customPort?: number) {
         return jsonResponse(request, { ok: true, evaluation: evalRes.evaluation }, 200);
       }
 
+      if (url.pathname === "/api/classroom/session") {
+        if (request.method !== "GET") {
+          return jsonResponse(request, { ok: false, error: "Method not allowed." }, 405);
+        }
+        const isHttps = isRequestHttps(request);
+        const sess = verifyClassroomSessionCookie(request, env);
+        const stationsList = getPublicStations();
+        if (!sess) {
+          return jsonResponse(
+            request,
+            { ok: true, authenticated: false, isHost: false, isStudent: false, role: null, room: null, student: null, stations: stationsList },
+            200,
+          );
+        }
+        const summary = classroomHub.getRoomSummary(sess.code);
+        if (!summary) {
+          return jsonResponse(
+            request,
+            { ok: true, authenticated: false, isHost: false, isStudent: false, role: null, room: null, student: null, stations: stationsList },
+            200,
+            undefined,
+            buildClearClassroomSessionHeaders(isHttps),
+          );
+        }
+        const isHost = Boolean(sess.hostToken && classroomHub.verifyHostToken(sess.code, sess.hostToken));
+        const verifiedStudent =
+          sess.studentId && sess.studentToken
+            ? classroomHub.verifyStudentToken(sess.code, sess.studentId, sess.studentToken)
+            : null;
+        if (!isHost && !verifiedStudent) {
+          return jsonResponse(
+            request,
+            { ok: true, authenticated: false, isHost: false, isStudent: false, role: null, room: null, student: null, stations: stationsList },
+            200,
+            undefined,
+            buildClearClassroomSessionHeaders(isHttps),
+          );
+        }
+        return jsonResponse(
+          request,
+          {
+            ok: true,
+            authenticated: true,
+            isHost,
+            isStudent: Boolean(verifiedStudent),
+            role: verifiedStudent ? "student" : "host",
+            room: summary,
+            student: verifiedStudent,
+            stations: stationsList,
+          },
+          200,
+        );
+      }
+
+      if (url.pathname === "/api/classroom/leave") {
+        if (request.method !== "POST") {
+          return jsonResponse(request, { ok: false, error: "Method not allowed." }, 405);
+        }
+        const csrfErr = verifyMutationSecurity(request);
+        if (csrfErr) {
+          return jsonResponse(request, { ok: false, error: csrfErr }, 403);
+        }
+        return jsonResponse(
+          request,
+          { ok: true },
+          200,
+          undefined,
+          buildClearClassroomSessionHeaders(isRequestHttps(request)),
+        );
+      }
+
       if (url.pathname === "/api/classroom/create") {
         if (request.method !== "POST") {
           return jsonResponse(request, { ok: false, error: "Method not allowed." }, 405);
@@ -561,6 +642,14 @@ export async function startServer(customPort?: number) {
         const created = classroomHub.createRoom(parsedBody.data.title, {
           slapEnabled: parsedBody.data.slapEnabled,
         });
+        const cookieHeader = signClassroomSessionCookie(
+          {
+            code: created.room.code,
+            hostToken: created.hostToken,
+          },
+          env,
+          isRequestHttps(request),
+        );
         return jsonResponse(
           request,
           {
@@ -570,6 +659,8 @@ export async function startServer(customPort?: number) {
             stations: getPublicStations(),
           },
           200,
+          undefined,
+          [cookieHeader],
         );
       }
 
@@ -608,23 +699,64 @@ export async function startServer(customPort?: number) {
           if (!parsedBody.ok) {
             return jsonResponse(request, { ok: false, error: parsedBody.error }, parsedBody.status);
           }
+          const cookieSess = verifyClassroomSessionCookie(request, env);
+          const reqStudentId = parsedBody.data.studentId;
+          const bearerTok = extractBearerToken(request);
+          const cookieStudentTok =
+            cookieSess &&
+            cookieSess.code === rawCode.toUpperCase().replace(/[^A-Z0-9]/g, "") &&
+            cookieSess.studentId === reqStudentId
+              ? cookieSess.studentToken
+              : undefined;
+          const providedStudentToken =
+            bearerTok ||
+            (typeof parsedBody.data.studentToken === "string" ? parsedBody.data.studentToken : "") ||
+            cookieStudentTok ||
+            "";
+
           const joinRes = classroomHub.joinStudent(rawCode, {
             name: parsedBody.data.name,
             color: parsedBody.data.color,
-            studentId: parsedBody.data.studentId,
+            studentId: reqStudentId,
+            studentToken: providedStudentToken,
           });
           if (!joinRes.ok) {
             return jsonResponse(request, { ok: false, error: joinRes.error }, joinRes.status);
           }
+
+          // Preserve valid host privilege if teacher clicks "Also Join as Player" in their own room
+          const preservedHostToken =
+            cookieSess &&
+            cookieSess.code === joinRes.room.code &&
+            cookieSess.hostToken &&
+            classroomHub.verifyHostToken(joinRes.room.code, cookieSess.hostToken)
+              ? cookieSess.hostToken
+              : undefined;
+
+          const cookieHeader = signClassroomSessionCookie(
+            {
+              code: joinRes.room.code,
+              ...(preservedHostToken ? { hostToken: preservedHostToken } : {}),
+              studentId: joinRes.student.id,
+              studentToken: joinRes.studentToken,
+            },
+            env,
+            isRequestHttps(request),
+          );
+
           return jsonResponse(
             request,
             {
               ok: true,
+              isHost: Boolean(preservedHostToken),
               student: joinRes.student,
+              studentToken: joinRes.studentToken,
               room: joinRes.room,
               stations: getPublicStations(),
             },
             200,
+            undefined,
+            [cookieHeader],
           );
         }
 
@@ -640,12 +772,25 @@ export async function startServer(customPort?: number) {
           if (!parsedBody.ok) {
             return jsonResponse(request, { ok: false, error: parsedBody.error }, parsedBody.status);
           }
+          const cookieSess = verifyClassroomSessionCookie(request, env);
+          const cleanCode = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, "");
+          const reqStudentId = parsedBody.data.studentId;
+          const cookieTok =
+            cookieSess && cookieSess.code === cleanCode && cookieSess.studentId === reqStudentId
+              ? cookieSess.studentToken
+              : undefined;
+          const studentToken =
+            extractBearerToken(request) ||
+            (typeof parsedBody.data.studentToken === "string" ? parsedBody.data.studentToken : "") ||
+            cookieTok ||
+            "";
           const answers =
             parsedBody.data.answers && typeof parsedBody.data.answers === "object"
               ? (parsedBody.data.answers as Record<string, unknown>)
               : {};
           const submitRes = classroomHub.submitStationAttempt(rawCode, {
-            studentId: parsedBody.data.studentId,
+            studentId: reqStudentId,
+            studentToken,
             stationId: parsedBody.data.stationId,
             answers,
           });
@@ -653,6 +798,47 @@ export async function startServer(customPort?: number) {
             return jsonResponse(request, { ok: false, error: submitRes.error }, submitRes.status);
           }
           return jsonResponse(request, submitRes, 200);
+        }
+
+        if (action === "profile") {
+          if (request.method !== "POST") {
+            return jsonResponse(request, { ok: false, error: "Method not allowed." }, 405);
+          }
+          const csrfErr = verifyMutationSecurity(request);
+          if (csrfErr) {
+            return jsonResponse(request, { ok: false, error: csrfErr }, 403);
+          }
+          const parsedBody = await readBoundedJsonBody(request, 8_192);
+          if (!parsedBody.ok) {
+            return jsonResponse(request, { ok: false, error: parsedBody.error }, parsedBody.status);
+          }
+          const cookieSess = verifyClassroomSessionCookie(request, env);
+          const cleanCode = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, "");
+          const reqStudentId =
+            typeof parsedBody.data.studentId === "string"
+              ? parsedBody.data.studentId
+              : cookieSess?.code === cleanCode
+                ? cookieSess.studentId
+                : "";
+          const cookieTok =
+            cookieSess && cookieSess.code === cleanCode && cookieSess.studentId === reqStudentId
+              ? cookieSess.studentToken
+              : undefined;
+          const studentToken =
+            extractBearerToken(request) ||
+            (typeof parsedBody.data.studentToken === "string" ? parsedBody.data.studentToken : "") ||
+            cookieTok ||
+            "";
+          const updRes = classroomHub.updateStudentProfile(rawCode, {
+            studentId: reqStudentId,
+            studentToken,
+            name: parsedBody.data.name,
+            color: parsedBody.data.color,
+          });
+          if (!updRes.ok) {
+            return jsonResponse(request, { ok: false, error: updRes.error }, updRes.status);
+          }
+          return jsonResponse(request, updRes, 200);
         }
 
         if (action === "settings") {
@@ -667,7 +853,16 @@ export async function startServer(customPort?: number) {
           if (!parsedBody.ok) {
             return jsonResponse(request, { ok: false, error: parsedBody.error }, parsedBody.status);
           }
-          const updateRes = classroomHub.updateRoomSettings(rawCode, parsedBody.data.hostToken, {
+          const cookieSess = verifyClassroomSessionCookie(request, env);
+          const cleanCode = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, "");
+          const cookieHostTok =
+            cookieSess && cookieSess.code === cleanCode ? cookieSess.hostToken : undefined;
+          const hostToken =
+            extractBearerToken(request) ||
+            (typeof parsedBody.data.hostToken === "string" ? parsedBody.data.hostToken : "") ||
+            cookieHostTok ||
+            "";
+          const updateRes = classroomHub.updateRoomSettings(rawCode, hostToken, {
             slapEnabled: parsedBody.data.slapEnabled,
           });
           if (!updateRes.ok) {

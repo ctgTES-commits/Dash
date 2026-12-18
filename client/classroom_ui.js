@@ -88,6 +88,7 @@ export function createClassroomController({
   classroomDialogEl,
   grammarDialogEl,
   buildHeaders,
+  getActiveLevel,
   onShowToast,
   onPlayerSessionChanged,
   onRoomSettingsChanged,
@@ -96,7 +97,7 @@ export function createClassroomController({
   onStudentFreshJoined,
 } = {}) {
   let stations = [];
-  let savedSession = readJsonStorage(STORAGE_CLASSROOM_KEY);
+  let savedDraft = readJsonStorage(STORAGE_CLASSROOM_KEY);
   let soloProgress = readJsonStorage(STORAGE_SOLO_PROGRESS_KEY) || {
     unlockedLevel: 1,
     completedStationIds: [],
@@ -104,23 +105,35 @@ export function createClassroomController({
     totalScore: 0,
   };
 
-  // Active state
-  let activeRole = savedSession?.role || null; // "student" | "host" | null
-  let activeRoom = savedSession?.room || null;
-  let activeStudent = savedSession?.student || null;
-  let hostToken = savedSession?.hostToken || null;
+  // Active authenticated state (tokens remain strictly in memory & HttpOnly server cookie, never localStorage)
+  let activeRole = null; // "student" | "host" | null
+  let hasHostCapability = false;
+  let activeRoom = null;
+  let activeStudent = null;
+  let hostToken = null;
+  let studentToken = null;
+  let showHostJoinAsPlayerForm = false;
 
   // Dialog UI state
   let classroomTab = "join"; // "join" | "host"
-  let joinCodeDraft = "";
-  let joinNameDraft = savedSession?.student?.name || "";
-  let joinColorDraft = savedSession?.student?.color || STUDENT_COLORS[0].hex;
+  let joinCodeDraft = normalizeCode(savedDraft?.code || savedDraft?.room?.code || "");
+  let joinNameDraft = String(savedDraft?.name || savedDraft?.student?.name || "").slice(0, 16);
+  let joinColorDraft = savedDraft?.color || savedDraft?.student?.color || STUDENT_COLORS[0].hex;
   let classroomError = "";
   let hostTitleDraft = "";
   let hostSlapEnabledDraft = true;
   let copiedLinkTimer = null;
   let copiedLinkActive = false;
   let roomRefreshTimer = null;
+
+  // Scrub any legacy pre-upgrade session containing tokens in localStorage
+  if (savedDraft && ("hostToken" in savedDraft || "studentToken" in savedDraft || "room" in savedDraft)) {
+    writeJsonStorage(STORAGE_CLASSROOM_KEY, {
+      code: joinCodeDraft,
+      name: joinNameDraft,
+      color: joinColorDraft,
+    });
+  }
 
   // Active grammar challenge state
   let currentStationId = null;
@@ -133,11 +146,11 @@ export function createClassroomController({
   let busySubmit = false;
 
   function isJoinedPlayer() {
-    return Boolean(activeRole === "student" && activeRoom?.code && activeStudent?.id);
+    return Boolean(activeRoom?.code && activeStudent?.id);
   }
 
   function isHostingRoom() {
-    return Boolean(activeRole === "host" && activeRoom?.code);
+    return Boolean(activeRoom?.code && hasHostCapability);
   }
 
   function getProgressState() {
@@ -169,16 +182,11 @@ export function createClassroomController({
     return byUnlocked || stations[stations.length - 1];
   }
 
-  function persistSession() {
-    if (!activeRole || !activeRoom?.code) {
-      writeJsonStorage(STORAGE_CLASSROOM_KEY, null);
-      return;
-    }
+  function persistUiDraft() {
     writeJsonStorage(STORAGE_CLASSROOM_KEY, {
-      role: activeRole,
-      room: activeRoom,
-      student: activeStudent,
-      hostToken,
+      code: activeRoom?.code || joinCodeDraft || "",
+      name: activeStudent?.name || joinNameDraft || "",
+      color: activeStudent?.color || joinColorDraft || STUDENT_COLORS[0].hex,
     });
   }
 
@@ -187,11 +195,15 @@ export function createClassroomController({
   }
 
   function getRoomContext() {
+    const activeLvl = Math.max(
+      1,
+      Math.min(stations.length || 6, Math.trunc(Number(getActiveLevel?.()) || activeStudent?.unlockedLevel || 1)),
+    );
     if (isJoinedPlayer()) {
       return {
         roomCode: activeRoom.code,
         studentId: activeStudent.id,
-        level: Math.min(stations.length || 6, activeStudent.unlockedLevel || 1),
+        level: activeLvl,
         name: activeStudent.name,
       };
     }
@@ -199,14 +211,14 @@ export function createClassroomController({
       return {
         roomCode: activeRoom.code,
         studentId: null,
-        level: 1,
+        level: activeLvl,
         name: t("clTeacherName"),
       };
     }
     return {
       roomCode: "PUBLIC",
       studentId: null,
-      level: 1,
+      level: activeLvl,
     };
   }
 
@@ -242,7 +254,7 @@ export function createClassroomController({
     }
 
     if (hudLevelEl) {
-      if (isHostingRoom()) {
+      if (isHostingRoom() && !isJoinedPlayer()) {
         hudLevelEl.textContent = t("clSessionHost");
       } else if (completedCount >= total) {
         hudLevelEl.textContent = t("clDoneStatus");
@@ -293,7 +305,7 @@ export function createClassroomController({
     const joined = isJoinedPlayer();
     const hosting = isHostingRoom();
 
-    if (joined || hosting) {
+    if ((joined || hosting) && !showHostJoinAsPlayerForm) {
       const shareUrl = buildJoinShareUrl(room.code);
       const students = Array.isArray(room.students) ? room.students : [];
       const rowsHtml = students.length
@@ -377,7 +389,7 @@ export function createClassroomController({
               </div>
             </div>
             ${
-              hosting && hostToken
+              hosting
                 ? `<button type="button" class="cl-toggle-pill ${room.slapEnabled !== false ? "is-on" : ""}" data-cl-toggle-slap aria-pressed="${room.slapEnabled !== false ? "true" : "false"}">${escapeHtml(room.slapEnabled !== false ? t("clOn") : t("clOff"))}</button>`
                 : `<span class="cl-setting-badge ${room.slapEnabled !== false ? "is-on" : ""}">${escapeHtml(room.slapEnabled !== false ? t("clOn") : t("clOff"))}</span>`
             }
@@ -408,12 +420,12 @@ export function createClassroomController({
 
           <div class="cl-footer">
             ${
-              hosting
+              hosting && !joined
                 ? `<button type="button" class="cl-btn cl-btn-secondary" data-cl-switch-student>${escapeHtml(t("clAlsoJoinPlayer"))}</button>`
                 : `<button type="button" class="cl-btn cl-btn-primary" data-cl-goto-next>${escapeHtml(t("clGotoNextCourse"))}</button>`
             }
             <button type="button" class="cl-btn cl-btn-ghost" data-cl-leave>
-              ${escapeHtml(hosting ? t("clCloseHost") : t("clLeaveClass"))}
+              ${escapeHtml(hosting && !joined ? t("clCloseHost") : t("clLeaveClass"))}
             </button>
           </div>
         </div>
@@ -794,7 +806,9 @@ export function createClassroomController({
   async function refreshRoomFromServer(code = activeRoom?.code) {
     if (!code) return null;
     try {
-      const res = await fetch(`/api/classroom/${encodeURIComponent(code)}`);
+      const res = await fetch(`/api/classroom/${encodeURIComponent(code)}`, {
+        credentials: "same-origin",
+      });
       if (!res.ok) return null;
       const data = await res.json();
       if (!data?.ok || !data.room) return null;
@@ -806,7 +820,7 @@ export function createClassroomController({
       if (Array.isArray(data.stations) && data.stations.length) {
         stations = data.stations;
       }
-      persistSession();
+      persistUiDraft();
       syncHud();
       if (classroomDialogEl?.open) {
         renderClassroomDialog();
@@ -817,17 +831,22 @@ export function createClassroomController({
     }
   }
 
-  async function joinRoomAsStudent({ code, name, color, studentId }) {
+  async function joinRoomAsStudent({ code, name, color, studentId, token }) {
     const cleanCode = normalizeCode(code);
     const cleanName = String(name || "").trim();
     classroomError = "";
     try {
+      const headers = buildHeaders({
+        "content-type": "application/json",
+        "x-meadow-client": "1",
+      });
+      if (token || studentToken) {
+        headers.Authorization = `Bearer ${token || studentToken}`;
+      }
       const res = await fetch(`/api/classroom/${encodeURIComponent(cleanCode)}/join`, {
         method: "POST",
-        headers: buildHeaders({
-          "content-type": "application/json",
-          "x-meadow-client": "1",
-        }),
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           name: cleanName,
           color: color || joinColorDraft,
@@ -848,13 +867,17 @@ export function createClassroomController({
         stations = data.stations;
       }
       activeRole = "student";
+      if (typeof data.isHost === "boolean") {
+        hasHostCapability = data.isHost;
+      }
       activeRoom = data.room;
       activeStudent = data.student;
-      hostToken = null;
+      studentToken = data.studentToken || studentToken || null;
+      showHostJoinAsPlayerForm = false;
       joinCodeDraft = data.room.code;
       joinNameDraft = data.student.name;
       joinColorDraft = data.student.color || joinColorDraft;
-      persistSession();
+      persistUiDraft();
       emitSessionChange(true);
       return { ok: true, student: data.student, room: data.room };
     } catch {
@@ -869,6 +892,7 @@ export function createClassroomController({
     try {
       const res = await fetch("/api/classroom/create", {
         method: "POST",
+        credentials: "same-origin",
         headers: buildHeaders({
           "content-type": "application/json",
           "x-meadow-client": "1",
@@ -885,11 +909,14 @@ export function createClassroomController({
         stations = data.stations;
       }
       activeRole = "host";
+      hasHostCapability = true;
       activeRoom = data.room;
       activeStudent = null;
+      studentToken = null;
       hostToken = data.hostToken || null;
+      showHostJoinAsPlayerForm = false;
       joinCodeDraft = data.room.code;
-      persistSession();
+      persistUiDraft();
       emitSessionChange(true);
       onRoomSettingsChanged?.({ slapEnabled: data.room.slapEnabled !== false, room: data.room });
       if (classroomDialogEl?.open) renderClassroomDialog();
@@ -902,16 +929,21 @@ export function createClassroomController({
   }
 
   async function toggleHostSlapSetting() {
-    if (!isHostingRoom() || !activeRoom?.code || !hostToken) return null;
+    if (!isHostingRoom() || !activeRoom?.code) return null;
     const nextSlap = activeRoom.slapEnabled === false;
     try {
+      const headers = buildHeaders({
+        "content-type": "application/json",
+        "x-meadow-client": "1",
+      });
+      if (hostToken) {
+        headers.Authorization = `Bearer ${hostToken}`;
+      }
       const res = await fetch(`/api/classroom/${encodeURIComponent(activeRoom.code)}/settings`, {
         method: "POST",
-        headers: buildHeaders({
-          "content-type": "application/json",
-          "x-meadow-client": "1",
-        }),
-        body: JSON.stringify({ hostToken, slapEnabled: nextSlap }),
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify({ slapEnabled: nextSlap }),
       });
       const data = await res.json();
       if (!res.ok || !data?.ok || !data.room) {
@@ -919,7 +951,7 @@ export function createClassroomController({
         return null;
       }
       activeRoom = data.room;
-      persistSession();
+      persistUiDraft();
       onRoomSettingsChanged?.({ slapEnabled: data.room.slapEnabled !== false, room: data.room });
       onShowToast?.(
         data.room.slapEnabled !== false ? t("clSlapToastOn") : t("clSlapToastOff"),
@@ -940,6 +972,7 @@ export function createClassroomController({
     try {
       const res = await fetch("/api/grammar/check-task", {
         method: "POST",
+        credentials: "same-origin",
         headers: buildHeaders({
           "content-type": "application/json",
           "x-meadow-client": "1",
@@ -972,14 +1005,19 @@ export function createClassroomController({
 
     try {
       if (isJoinedPlayer()) {
+        const headers = buildHeaders({
+          "content-type": "application/json",
+          "x-meadow-client": "1",
+        });
+        if (studentToken) {
+          headers.Authorization = `Bearer ${studentToken}`;
+        }
         const res = await fetch(
           `/api/classroom/${encodeURIComponent(activeRoom.code)}/submit`,
           {
             method: "POST",
-            headers: buildHeaders({
-              "content-type": "application/json",
-              "x-meadow-client": "1",
-            }),
+            credentials: "same-origin",
+            headers,
             body: JSON.stringify({
               studentId: activeStudent.id,
               stationId: station.id,
@@ -991,7 +1029,7 @@ export function createClassroomController({
         if (res.ok && data?.ok) {
           activeStudent = data.student;
           activeRoom = data.room;
-          persistSession();
+          persistUiDraft();
           stationSummary = {
             evaluation: data.evaluation,
             unlockedNextLevel: Boolean(data.unlockedNextLevel),
@@ -1000,10 +1038,13 @@ export function createClassroomController({
           if (data.unlockedNextLevel) {
             onShowToast?.(t("clLevelUnlockedToast", { lvl: Math.min(stations.length, activeStudent.unlockedLevel) }));
           }
+        } else {
+          onShowToast?.(data?.error || t("clSubmitAuthError"));
         }
       } else {
         const res = await fetch("/api/grammar/complete-solo", {
           method: "POST",
+          credentials: "same-origin",
           headers: buildHeaders({
             "content-type": "application/json",
             "x-meadow-client": "1",
@@ -1041,6 +1082,7 @@ export function createClassroomController({
 
   function openClassroomDialog(initialTab = "join", prefillCode = "") {
     if (prefillCode) joinCodeDraft = normalizeCode(prefillCode);
+    showHostJoinAsPlayerForm = false;
     classroomTab = initialTab;
     classroomError = "";
     renderClassroomDialog();
@@ -1082,7 +1124,7 @@ export function createClassroomController({
     activeRoom = msg.room;
     if (isJoinedPlayer() && activeStudent?.id && msg.student?.id === activeStudent.id) {
       activeStudent = msg.student;
-      persistSession();
+      persistUiDraft();
       emitSessionChange(false);
     } else {
       syncHud();
@@ -1100,7 +1142,7 @@ export function createClassroomController({
         ...(msg.room && typeof msg.room === "object" ? msg.room : {}),
         slapEnabled: msg.slapEnabled,
       };
-      persistSession();
+      persistUiDraft();
       if (classroomDialogEl?.open) {
         renderClassroomDialog();
       }
@@ -1108,45 +1150,85 @@ export function createClassroomController({
     onRoomSettingsChanged?.({ slapEnabled: msg.slapEnabled, room: activeRoom });
   }
 
+  async function leaveClassroomSession() {
+    activeRole = null;
+    hasHostCapability = false;
+    activeRoom = null;
+    activeStudent = null;
+    hostToken = null;
+    studentToken = null;
+    showHostJoinAsPlayerForm = false;
+    persistUiDraft();
+    emitSessionChange(true);
+    try {
+      await fetch("/api/classroom/leave", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: buildHeaders({
+          "content-type": "application/json",
+          "x-meadow-client": "1",
+        }),
+        body: "{}",
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
   async function init({ initialJoinCode = "" } = {}) {
     try {
-      const res = await fetch("/api/grammar/stations");
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.ok && Array.isArray(data.stations)) {
-          stations = data.stations;
+      const sessRes = await fetch("/api/classroom/session", { credentials: "same-origin" });
+      if (sessRes.ok) {
+        const sData = await sessRes.json();
+        if (sData?.ok && Array.isArray(sData.stations) && sData.stations.length) {
+          stations = sData.stations;
+        }
+        if (sData?.ok && sData.authenticated && sData.room) {
+          activeRoom = sData.room;
+          hasHostCapability = Boolean(sData.isHost);
+          activeStudent = sData.isStudent && sData.student ? sData.student : null;
+          activeRole = activeStudent ? "student" : hasHostCapability ? "host" : null;
+          joinCodeDraft = activeRoom.code;
+          if (activeStudent?.name) joinNameDraft = activeStudent.name;
+          if (activeStudent?.color) joinColorDraft = activeStudent.color;
+          persistUiDraft();
         }
       }
     } catch {
       // ignore offline
     }
 
+    if (!stations.length) {
+      try {
+        const res = await fetch("/api/grammar/stations");
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.ok && Array.isArray(data.stations)) {
+            stations = data.stations;
+          }
+        }
+      } catch {
+        // ignore offline
+      }
+    }
+
     const cleanUrlCode = normalizeCode(initialJoinCode);
     if (cleanUrlCode.length >= 4) {
-      // Check if student already joined this exact class before
-      if (
-        savedSession?.role === "student" &&
-        savedSession?.room?.code === cleanUrlCode &&
-        savedSession?.student?.id
-      ) {
-        const reJoined = await joinRoomAsStudent({
-          code: cleanUrlCode,
-          name: savedSession.student.name,
-          color: savedSession.student.color,
-          studentId: savedSession.student.id,
-        });
-        if (reJoined.ok) {
-          onShowToast?.(t("clWelcomeBack", { name: reJoined.student.name, code: reJoined.room.code }));
-          const target = getNextTargetStation();
-          if (target) setTimeout(() => onFocusStation?.(target.id), 450);
-          return stations;
-        }
+      if (isJoinedPlayer() && activeRoom?.code === cleanUrlCode) {
+        emitSessionChange(true);
+        onShowToast?.(t("clWelcomeBack", { name: activeStudent.name, code: activeRoom.code }));
+        const target = getNextTargetStation();
+        if (target) setTimeout(() => onFocusStation?.(target.id), 450);
+        return stations;
       }
       // Validate room exists and open iPad Join dialog cleanly prefilled
       const found = await refreshRoomFromServer(cleanUrlCode);
       activeRole = null;
+      hasHostCapability = false;
       activeRoom = null;
       activeStudent = null;
+      hostToken = null;
+      studentToken = null;
       emitSessionChange(false);
       if (found) {
         openClassroomDialog("join", cleanUrlCode);
@@ -1157,31 +1239,7 @@ export function createClassroomController({
       return stations;
     }
 
-    // Resume saved session if room still exists on server
-    if (savedSession?.room?.code) {
-      const existingRoom = await refreshRoomFromServer(savedSession.room.code);
-      if (existingRoom && savedSession.role === "student" && savedSession.student?.id) {
-        const reJoined = await joinRoomAsStudent({
-          code: savedSession.room.code,
-          name: savedSession.student.name,
-          color: savedSession.student.color,
-          studentId: savedSession.student.id,
-        });
-        if (reJoined.ok) return stations;
-      } else if (existingRoom && savedSession.role === "host") {
-        activeRole = "host";
-        activeRoom = existingRoom;
-        emitSessionChange(true);
-        return stations;
-      }
-      // Saved room expired
-      activeRole = null;
-      activeRoom = null;
-      activeStudent = null;
-      persistSession();
-    }
-
-    emitSessionChange(false);
+    emitSessionChange(Boolean(activeRoom));
     return stations;
   }
 
@@ -1265,22 +1323,15 @@ export function createClassroomController({
     }
     if (target.closest("[data-cl-switch-student]")) {
       const code = activeRoom?.code || "";
-      activeRole = null;
-      activeRoom = null;
-      activeStudent = null;
-      hostToken = null;
-      persistSession();
-      emitSessionChange(true);
-      openClassroomDialog("join", code);
+      if (code) joinCodeDraft = code;
+      showHostJoinAsPlayerForm = true;
+      classroomTab = "join";
+      classroomError = "";
+      renderClassroomDialog();
       return;
     }
     if (target.closest("[data-cl-leave]")) {
-      activeRole = null;
-      activeRoom = null;
-      activeStudent = null;
-      hostToken = null;
-      persistSession();
-      emitSessionChange(true);
+      void leaveClassroomSession();
       classroomDialogEl.close();
     }
   });
@@ -1467,14 +1518,19 @@ export function createClassroomController({
 
     try {
       if (isJoinedPlayer()) {
+        const headers = buildHeaders({
+          "content-type": "application/json",
+          "x-meadow-client": "1",
+        });
+        if (studentToken) {
+          headers.Authorization = `Bearer ${studentToken}`;
+        }
         const res = await fetch(
           `/api/classroom/${encodeURIComponent(activeRoom.code)}/submit`,
           {
             method: "POST",
-            headers: buildHeaders({
-              "content-type": "application/json",
-              "x-meadow-client": "1",
-            }),
+            credentials: "same-origin",
+            headers,
             body: JSON.stringify({
               studentId: activeStudent.id,
               stationId: station.id,
@@ -1486,7 +1542,7 @@ export function createClassroomController({
         if (res.ok && data?.ok) {
           activeStudent = data.student;
           activeRoom = data.room;
-          persistSession();
+          persistUiDraft();
           emitSessionChange(false);
           return {
             ok: true,
@@ -1494,10 +1550,14 @@ export function createClassroomController({
             unlockedNextLevel: Boolean(data.unlockedNextLevel),
           };
         }
+        const errMsg = data?.error || t("clSubmitAuthError");
+        onShowToast?.(errMsg);
+        return { ok: false, error: errMsg };
       }
 
       const res = await fetch("/api/grammar/complete-solo", {
         method: "POST",
+        credentials: "same-origin",
         headers: buildHeaders({
           "content-type": "application/json",
           "x-meadow-client": "1",
@@ -1532,6 +1592,53 @@ export function createClassroomController({
     }
   }
 
+  async function syncStudentProfile({ name, color } = {}) {
+    if (!isJoinedPlayer() || !activeRoom?.code || !activeStudent?.id) return false;
+    if (name) {
+      activeStudent.name = String(name).slice(0, 16);
+      joinNameDraft = activeStudent.name;
+    }
+    if (color) {
+      activeStudent.color = color;
+      joinColorDraft = color;
+    }
+    persistUiDraft();
+    syncHud();
+    try {
+      const headers = buildHeaders({
+        "content-type": "application/json",
+        "x-meadow-client": "1",
+      });
+      if (studentToken) {
+        headers.Authorization = `Bearer ${studentToken}`;
+      }
+      const res = await fetch(
+        `/api/classroom/${encodeURIComponent(activeRoom.code)}/profile`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+          body: JSON.stringify({
+            studentId: activeStudent.id,
+            ...(name ? { name } : {}),
+            ...(color ? { color } : {}),
+          }),
+        },
+      );
+      const data = await res.json();
+      if (res.ok && data?.ok) {
+        activeStudent = data.student;
+        activeRoom = data.room;
+        persistUiDraft();
+        emitSessionChange(false);
+        return true;
+      }
+    } catch {
+      // Non-fatal
+    }
+    return false;
+  }
+
   onLangChange(() => {
     syncHud();
     if (classroomDialogEl?.open) {
@@ -1553,10 +1660,11 @@ export function createClassroomController({
     isHostingRoom,
     handleRoomProgressMessage,
     handleRoomSettingsMessage,
+    syncStudentProfile,
     setStudentNameLocally(newName) {
       if (activeStudent) {
         activeStudent.name = String(newName || activeStudent.name).slice(0, 16);
-        persistSession();
+        persistUiDraft();
         syncHud();
       }
     },
